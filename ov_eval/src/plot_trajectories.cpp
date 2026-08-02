@@ -40,6 +40,7 @@
 // https://github.com/lava/matplotlib-cpp
 // sudo apt-get install python-matplotlib python-numpy python2.7-dev
 #include "plot/matplotlibcpp.h"
+#include "utils/export_figures.h"
 
 // Will plot the xy 3d position of the pose trajectories
 void plot_xy_positions(const std::string &name, const std::string &color, const std::vector<Eigen::Matrix<double, 7, 1>> &poses) {
@@ -178,7 +179,7 @@ int main(int argc, char **argv) {
   matplotlibcpp::xlabel("x-axis (m)");
   matplotlibcpp::ylabel("y-axis (m)");
   matplotlibcpp::tight_layout();
-  matplotlibcpp::show(false);
+  ov_eval_export::show_or_save("trajectory_xy", false);
 
   // Plot this figure
   matplotlibcpp::figure_size(1000, 350);
@@ -203,7 +204,7 @@ int main(int argc, char **argv) {
   matplotlibcpp::xlim(0.0, endtime - starttime);
   matplotlibcpp::legend();
   matplotlibcpp::tight_layout();
-  matplotlibcpp::show(true);
+  ov_eval_export::show_or_save("height_time", true);
 
 #endif
 

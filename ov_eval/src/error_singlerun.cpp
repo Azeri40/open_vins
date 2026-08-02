@@ -33,6 +33,7 @@
 // https://github.com/lava/matplotlib-cpp
 // sudo apt-get install python-matplotlib python-numpy python2.7-dev
 #include "plot/matplotlibcpp.h"
+#include "utils/export_figures.h"
 
 // Will plot three error values in three sub-plots in our current figure
 void plot_3errors(ov_eval::Statistics sx, ov_eval::Statistics sy, ov_eval::Statistics sz) {
@@ -173,7 +174,7 @@ int main(int argc, char **argv) {
   matplotlibcpp::ylabel("orientation error (deg)");
   matplotlibcpp::xlabel("sub-segment lengths (m)");
   matplotlibcpp::tight_layout();
-  matplotlibcpp::show(false);
+  ov_eval_export::show_or_save("rpe_orientation", false);
 
   // Plot this figure
   matplotlibcpp::figure_size(800, 600);
@@ -191,7 +192,7 @@ int main(int argc, char **argv) {
   matplotlibcpp::ylabel("translation error (m)");
   matplotlibcpp::xlabel("sub-segment lengths (m)");
   matplotlibcpp::tight_layout();
-  matplotlibcpp::show(false);
+  ov_eval_export::show_or_save("rpe_translation", false);
 
 #endif
 
@@ -250,7 +251,7 @@ int main(int argc, char **argv) {
 
     // Display to the user
     matplotlibcpp::tight_layout();
-    matplotlibcpp::show(false);
+    ov_eval_export::show_or_save("nees", false);
   }
 
 #endif
@@ -302,7 +303,7 @@ int main(int argc, char **argv) {
 
   // Display to the user
   matplotlibcpp::tight_layout();
-  matplotlibcpp::show(false);
+  ov_eval_export::show_or_save("translation_error_xyz", false);
 
   //=====================================================
   // Plot this figure
@@ -324,7 +325,7 @@ int main(int argc, char **argv) {
 
   // Display to the user
   matplotlibcpp::tight_layout();
-  matplotlibcpp::show(false);
+  ov_eval_export::show_or_save("orientation_error_xyz", false);
 
   //=====================================================
   // Plot this figure
@@ -346,7 +347,7 @@ int main(int argc, char **argv) {
 
   // Display to the user
   matplotlibcpp::tight_layout();
-  matplotlibcpp::show(true);
+  ov_eval_export::show_or_save("orientation_error_rpy", true);
 
 #endif
 
