@@ -156,6 +156,156 @@ bool PoseOnlyGeometry::targetPoseJacobian(
   return H_target.allFinite();
 }
 
+bool PoseOnlyGeometry::depthJacobians(
+    const Eigen::Vector3d &x_i,
+    const Eigen::Vector3d &x_j,
+    const POCameraPose &pose_i,
+    const POCameraPose &pose_j,
+    Eigen::Matrix<double, 1, 6> &J_depth_i,
+    Eigen::Matrix<double, 1, 6> &J_depth_j,
+    PODepthResult *depth_result,
+    double min_parallax,
+    double min_baseline) {
+
+  const PODepthResult depth = depthFromBasePair(
+      x_i, x_j, pose_i, pose_j, min_parallax, min_baseline);
+
+  if (depth_result != nullptr) {
+    *depth_result = depth;
+  }
+
+  if (!depth.valid) {
+    return false;
+  }
+
+  const Eigen::Matrix3d R_CitoCj =
+      pose_j.R_GtoC * pose_i.R_GtoC.transpose();
+  const Eigen::Vector3d p_CiinCj =
+      pose_j.R_GtoC * (pose_i.p_CinG - pose_j.p_CinG);
+  const Eigen::Vector3d rotated_bearing = R_CitoCj * x_i;
+  const Eigen::Matrix3d Sxj = skew(x_j);
+  const Eigen::Vector3d a = Sxj * p_CiinCj;
+  const Eigen::Vector3d b = Sxj * rotated_bearing;
+  const double numerator = a.norm();
+  const double denominator = b.norm();
+
+  if (!(numerator > 0.0) || !(denominator > min_parallax) ||
+      !std::isfinite(numerator) || !std::isfinite(denominator)) {
+    return false;
+  }
+
+  const Eigen::Matrix<double, 1, 3> coefficient_a =
+      a.transpose() / (numerator * denominator);
+  const Eigen::Matrix<double, 1, 3> coefficient_b =
+      -(numerator / (denominator * denominator * denominator)) *
+      b.transpose();
+
+  const Eigen::Matrix3d da_dtheta_i = Eigen::Matrix3d::Zero();
+  const Eigen::Matrix3d da_dposition_i = Sxj * pose_j.R_GtoC;
+  const Eigen::Matrix3d db_dtheta_i =
+      -Sxj * R_CitoCj * skew(x_i);
+  const Eigen::Matrix3d db_dposition_i = Eigen::Matrix3d::Zero();
+
+  const Eigen::Matrix3d da_dtheta_j = Sxj * skew(p_CiinCj);
+  const Eigen::Matrix3d da_dposition_j = -Sxj * pose_j.R_GtoC;
+  const Eigen::Matrix3d db_dtheta_j = Sxj * skew(rotated_bearing);
+  const Eigen::Matrix3d db_dposition_j = Eigen::Matrix3d::Zero();
+
+  J_depth_i.template block<1, 3>(0, 0) =
+      coefficient_a * da_dtheta_i + coefficient_b * db_dtheta_i;
+  J_depth_i.template block<1, 3>(0, 3) =
+      coefficient_a * da_dposition_i +
+      coefficient_b * db_dposition_i;
+
+  J_depth_j.template block<1, 3>(0, 0) =
+      coefficient_a * da_dtheta_j + coefficient_b * db_dtheta_j;
+  J_depth_j.template block<1, 3>(0, 3) =
+      coefficient_a * da_dposition_j +
+      coefficient_b * db_dposition_j;
+
+  return J_depth_i.allFinite() && J_depth_j.allFinite();
+}
+
+bool PoseOnlyGeometry::allPoseJacobians(
+    const Eigen::Vector3d &x_i,
+    const Eigen::Vector3d &x_j,
+    const Eigen::Vector3d &x_l,
+    const POCameraPose &pose_i,
+    const POCameraPose &pose_j,
+    const POCameraPose &pose_l,
+    Eigen::Matrix<double, 2, 6> &H_base_i,
+    Eigen::Matrix<double, 2, 6> &H_base_j,
+    Eigen::Matrix<double, 2, 6> &H_target,
+    PODepthResult *depth_result,
+    double min_parallax,
+    double min_baseline,
+    double min_target_z) {
+
+  if (!x_l.allFinite()) {
+    return false;
+  }
+
+  Eigen::Matrix<double, 1, 6> J_depth_i;
+  Eigen::Matrix<double, 1, 6> J_depth_j;
+  PODepthResult depth;
+
+  if (!depthJacobians(
+          x_i, x_j, pose_i, pose_j,
+          J_depth_i, J_depth_j, &depth,
+          min_parallax, min_baseline)) {
+    return false;
+  }
+
+  if (depth_result != nullptr) {
+    *depth_result = depth;
+  }
+
+  Eigen::Vector3d p_feature_in_Cl;
+  if (!targetPoseJacobian(
+          x_i, depth.depth, pose_i, pose_l,
+          H_target, &p_feature_in_Cl, min_target_z)) {
+    return false;
+  }
+
+  Eigen::Matrix<double, 2, 3> J_pi;
+  if (!normalizationJacobian(p_feature_in_Cl, J_pi, min_target_z)) {
+    return false;
+  }
+
+  const Eigen::Vector3d bearing_in_global =
+      pose_i.R_GtoC.transpose() * x_i;
+
+  const Eigen::Matrix3d dq_dtheta_i =
+      pose_l.R_GtoC *
+      (-pose_i.R_GtoC.transpose() * skew(depth.depth * x_i) +
+       bearing_in_global *
+           J_depth_i.template block<1, 3>(0, 0));
+
+  const Eigen::Matrix3d dq_dposition_i =
+      pose_l.R_GtoC *
+      (Eigen::Matrix3d::Identity() +
+       bearing_in_global *
+           J_depth_i.template block<1, 3>(0, 3));
+
+  const Eigen::Matrix3d dq_dtheta_j =
+      pose_l.R_GtoC *
+      (bearing_in_global *
+       J_depth_j.template block<1, 3>(0, 0));
+
+  const Eigen::Matrix3d dq_dposition_j =
+      pose_l.R_GtoC *
+      (bearing_in_global *
+       J_depth_j.template block<1, 3>(0, 3));
+
+  H_base_i.template block<2, 3>(0, 0) = -J_pi * dq_dtheta_i;
+  H_base_i.template block<2, 3>(0, 3) = -J_pi * dq_dposition_i;
+  H_base_j.template block<2, 3>(0, 0) = -J_pi * dq_dtheta_j;
+  H_base_j.template block<2, 3>(0, 3) = -J_pi * dq_dposition_j;
+
+  return H_base_i.allFinite() && H_base_j.allFinite() &&
+         H_target.allFinite();
+}
+
 bool PoseOnlyGeometry::normalizedResidual(
     const Eigen::Vector3d &x_i,
     const Eigen::Vector3d &x_j,

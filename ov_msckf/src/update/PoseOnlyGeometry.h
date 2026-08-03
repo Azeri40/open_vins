@@ -64,6 +64,32 @@ public:
       Eigen::Vector3d *p_FinCl = nullptr,
       double min_target_z = 1e-12);
 
+  static bool depthJacobians(
+      const Eigen::Vector3d &x_i,
+      const Eigen::Vector3d &x_j,
+      const POCameraPose &pose_i,
+      const POCameraPose &pose_j,
+      Eigen::Matrix<double, 1, 6> &J_depth_i,
+      Eigen::Matrix<double, 1, 6> &J_depth_j,
+      PODepthResult *depth_result = nullptr,
+      double min_parallax = 1e-12,
+      double min_baseline = 1e-12);
+
+  static bool allPoseJacobians(
+      const Eigen::Vector3d &x_i,
+      const Eigen::Vector3d &x_j,
+      const Eigen::Vector3d &x_l,
+      const POCameraPose &pose_i,
+      const POCameraPose &pose_j,
+      const POCameraPose &pose_l,
+      Eigen::Matrix<double, 2, 6> &H_base_i,
+      Eigen::Matrix<double, 2, 6> &H_base_j,
+      Eigen::Matrix<double, 2, 6> &H_target,
+      PODepthResult *depth_result = nullptr,
+      double min_parallax = 1e-12,
+      double min_baseline = 1e-12,
+      double min_target_z = 1e-12);
+
   static bool normalizedResidual(
       const Eigen::Vector3d &x_i,
       const Eigen::Vector3d &x_j,

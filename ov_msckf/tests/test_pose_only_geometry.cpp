@@ -3,10 +3,12 @@
 #include <Eigen/Dense>
 #include <Eigen/Geometry>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
 #include <limits>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -93,10 +95,13 @@ std::vector<Eigen::Vector3d> bearingsFor(
   return bearings;
 }
 
-Eigen::Matrix<double, 2, 6> numericalTargetPoseJacobian(
+Eigen::Matrix<double, 2, 6> numericalPoseJacobian(
     const std::vector<Eigen::Vector3d> &bearings,
     const std::vector<POCameraPose> &poses,
+    int pose_index,
     double epsilon = 1e-7) {
+
+  require(pose_index >= 0 && pose_index < 3, "invalid pose index");
 
   Eigen::Matrix<double, 2, 6> H_numeric;
 
@@ -106,18 +111,18 @@ Eigen::Matrix<double, 2, 6> numericalTargetPoseJacobian(
 
     for (int sign : {1, -1}) {
       auto perturbed = poses;
-      POCameraPose &target = perturbed[2];
+      POCameraPose &pose = perturbed.at(static_cast<std::size_t>(pose_index));
 
       if (column < 3) {
         Eigen::Vector3d delta = Eigen::Vector3d::Zero();
         delta(column) = static_cast<double>(sign) * epsilon;
-        target.R_GtoC =
+        pose.R_GtoC =
             (Eigen::Matrix3d::Identity() - PoseOnlyGeometry::skew(delta)) *
-            target.R_GtoC;
+            pose.R_GtoC;
       } else {
         Eigen::Vector3d delta = Eigen::Vector3d::Zero();
         delta(column - 3) = static_cast<double>(sign) * epsilon;
-        target.p_CinG += delta;
+        pose.p_CinG += delta;
       }
 
       Eigen::Vector2d residual;
@@ -160,7 +165,7 @@ void testTargetPoseJacobian() {
       "analytical target Jacobian rejected");
 
   const Eigen::Matrix<double, 2, 6> H_numeric =
-      numericalTargetPoseJacobian(bearings, poses);
+      numericalPoseJacobian(bearings, poses, 2);
 
   const double max_error =
       (H_analytic - H_numeric).cwiseAbs().maxCoeff();
@@ -173,6 +178,115 @@ void testTargetPoseJacobian() {
             << max_error << "\n";
   std::cout << "Analytical:\n" << H_analytic << "\n";
   std::cout << "Numerical:\n" << H_numeric << "\n";
+}
+
+void testAllPoseJacobians() {
+  const Eigen::Vector3d p_FinG(0.4, 0.15, 5.0);
+  const auto poses = makeScene(0.30);
+  const auto bearings = bearingsFor(p_FinG, poses);
+
+  Eigen::Matrix<double, 2, 6> H_base_i;
+  Eigen::Matrix<double, 2, 6> H_base_j;
+  Eigen::Matrix<double, 2, 6> H_target;
+
+  require(
+      PoseOnlyGeometry::allPoseJacobians(
+          bearings[0], bearings[1], bearings[2],
+          poses[0], poses[1], poses[2],
+          H_base_i, H_base_j, H_target),
+      "full analytical Jacobian rejected");
+
+  const Eigen::Matrix<double, 2, 6> H_numeric_i =
+      numericalPoseJacobian(bearings, poses, 0);
+  const Eigen::Matrix<double, 2, 6> H_numeric_j =
+      numericalPoseJacobian(bearings, poses, 1);
+  const Eigen::Matrix<double, 2, 6> H_numeric_l =
+      numericalPoseJacobian(bearings, poses, 2);
+
+  const double error_i =
+      (H_base_i - H_numeric_i).cwiseAbs().maxCoeff();
+  const double error_j =
+      (H_base_j - H_numeric_j).cwiseAbs().maxCoeff();
+  const double error_l =
+      (H_target - H_numeric_l).cwiseAbs().maxCoeff();
+  const double max_error = std::max(error_i, std::max(error_j, error_l));
+
+  require(H_base_i.allFinite(), "base-i Jacobian non-finite");
+  require(H_base_j.allFinite(), "base-j Jacobian non-finite");
+  require(H_target.allFinite(), "target Jacobian non-finite");
+  require(max_error < 1e-6, "full pose Jacobian mismatch");
+
+  Eigen::Matrix<double, 2, 18> H_full;
+  H_full << H_base_i, H_base_j, H_target;
+
+  std::cout << "PASS all-pose Jacobian: base_i_error="
+            << error_i << " base_j_error=" << error_j
+            << " target_error=" << error_l << "\n";
+  std::cout << "Full analytical 2x18 Jacobian:\n"
+            << H_full << "\n";
+}
+
+void testRandomizedPoseJacobians() {
+  std::mt19937 generator(7);
+  std::uniform_real_distribution<double> angle(-0.08, 0.08);
+  std::uniform_real_distribution<double> baseline_distribution(0.15, 0.65);
+  std::uniform_real_distribution<double> lateral(-0.15, 0.15);
+  std::uniform_real_distribution<double> feature_xy(-1.0, 1.0);
+  std::uniform_real_distribution<double> feature_z(4.0, 12.0);
+
+  constexpr int kTrials = 30;
+  double worst_error = 0.0;
+
+  for (int trial = 0; trial < kTrials; ++trial) {
+    const double baseline = baseline_distribution(generator);
+    std::vector<POCameraPose> poses(3);
+
+    for (int index = 0; index < 3; ++index) {
+      poses[index].R_GtoC =
+          euler(angle(generator), angle(generator), angle(generator));
+      poses[index].p_CinG <<
+          static_cast<double>(index) * baseline,
+          lateral(generator),
+          lateral(generator) * 0.25;
+    }
+
+    const Eigen::Vector3d p_FinG(
+        feature_xy(generator),
+        feature_xy(generator),
+        feature_z(generator));
+    const auto bearings = bearingsFor(p_FinG, poses);
+
+    Eigen::Matrix<double, 2, 6> H_base_i;
+    Eigen::Matrix<double, 2, 6> H_base_j;
+    Eigen::Matrix<double, 2, 6> H_target;
+
+    require(
+        PoseOnlyGeometry::allPoseJacobians(
+            bearings[0], bearings[1], bearings[2],
+            poses[0], poses[1], poses[2],
+            H_base_i, H_base_j, H_target,
+            nullptr, 1e-10, 1e-10, 1e-10),
+        "random analytical Jacobian rejected");
+
+    const Eigen::Matrix<double, 2, 6> H_numeric_i =
+        numericalPoseJacobian(bearings, poses, 0);
+    const Eigen::Matrix<double, 2, 6> H_numeric_j =
+        numericalPoseJacobian(bearings, poses, 1);
+    const Eigen::Matrix<double, 2, 6> H_numeric_l =
+        numericalPoseJacobian(bearings, poses, 2);
+
+    const double trial_error = std::max(
+        (H_base_i - H_numeric_i).cwiseAbs().maxCoeff(),
+        std::max(
+            (H_base_j - H_numeric_j).cwiseAbs().maxCoeff(),
+            (H_target - H_numeric_l).cwiseAbs().maxCoeff()));
+
+    require(trial_error < 5e-6, "randomized pose Jacobian mismatch");
+    worst_error = std::max(worst_error, trial_error);
+  }
+
+  std::cout << "PASS randomized all-pose Jacobians: trials="
+            << kTrials << " worst_error=" << worst_error << "\n";
 }
 
 void testExactForwardModel() {
@@ -333,6 +447,8 @@ int main() {
   try {
     testExactForwardModel();
     testTargetPoseJacobian();
+    testAllPoseJacobians();
+    testRandomizedPoseJacobians();
     testFarLandmark();
     testPureRotationRejected();
     testBasePairSwap();
