@@ -13,6 +13,61 @@ Eigen::Matrix3d PoseOnlyGeometry::skew(const Eigen::Vector3d &v) {
   return S;
 }
 
+POCameraPose PoseOnlyGeometry::cameraPoseFromImu(
+    const POImuPose &imu_pose,
+    const POCameraExtrinsics &extrinsics) {
+
+  POCameraPose camera_pose;
+  camera_pose.R_GtoC = extrinsics.R_ItoC * imu_pose.R_GtoI;
+  camera_pose.p_CinG =
+      imu_pose.p_IinG -
+      camera_pose.R_GtoC.transpose() * extrinsics.p_IinC;
+  return camera_pose;
+}
+
+bool PoseOnlyGeometry::cameraPoseErrorJacobian(
+    const POImuPose &imu_pose,
+    const POCameraExtrinsics &extrinsics,
+    Eigen::Matrix<double, 6, 6> &J_camera_clone) {
+
+  if (!imu_pose.R_GtoI.allFinite() ||
+      !imu_pose.p_IinG.allFinite() ||
+      !extrinsics.R_ItoC.allFinite() ||
+      !extrinsics.p_IinC.allFinite()) {
+    return false;
+  }
+
+  const POCameraPose camera_pose =
+      cameraPoseFromImu(imu_pose, extrinsics);
+
+  J_camera_clone.setZero();
+  J_camera_clone.block<3, 3>(0, 0) = extrinsics.R_ItoC;
+  J_camera_clone.block<3, 3>(3, 0) =
+      camera_pose.R_GtoC.transpose() *
+      skew(extrinsics.p_IinC) *
+      extrinsics.R_ItoC;
+  J_camera_clone.block<3, 3>(3, 3).setIdentity();
+
+  return J_camera_clone.allFinite();
+}
+
+bool PoseOnlyGeometry::mapCameraJacobianToClone(
+    const Eigen::Matrix<double, 2, 6> &H_camera,
+    const POImuPose &imu_pose,
+    const POCameraExtrinsics &extrinsics,
+    Eigen::Matrix<double, 2, 6> &H_clone) {
+
+  Eigen::Matrix<double, 6, 6> J_camera_clone;
+  if (!H_camera.allFinite() ||
+      !cameraPoseErrorJacobian(
+          imu_pose, extrinsics, J_camera_clone)) {
+    return false;
+  }
+
+  H_clone = H_camera * J_camera_clone;
+  return H_clone.allFinite();
+}
+
 PODepthResult PoseOnlyGeometry::depthFromBasePair(
     const Eigen::Vector3d &x_i,
     const Eigen::Vector3d &x_j,

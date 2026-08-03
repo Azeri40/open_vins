@@ -14,8 +14,10 @@
 #include <utility>
 #include <vector>
 
+using ov_msckf::POCameraExtrinsics;
 using ov_msckf::POCameraPose;
 using ov_msckf::PODepthResult;
+using ov_msckf::POImuPose;
 using ov_msckf::PoseOnlyGeometry;
 
 namespace {
@@ -82,6 +84,42 @@ std::vector<POCameraPose> makeScene(double baseline) {
   return poses;
 }
 
+std::vector<POImuPose> makeImuScene(double baseline) {
+  std::vector<POImuPose> poses;
+  const Eigen::Matrix3d R = euler(0.01, 0.02, -0.015);
+
+  for (double t : {0.0, baseline, 2.0 * baseline}) {
+    POImuPose pose;
+    pose.R_GtoI = R;
+    pose.p_IinG << t, 0.02 * t, 0.0;
+    poses.push_back(pose);
+  }
+
+  return poses;
+}
+
+POCameraExtrinsics makeExtrinsics() {
+  POCameraExtrinsics extrinsics;
+  extrinsics.R_ItoC = euler(0.02, -0.01, 0.015);
+  extrinsics.p_IinC << 0.05, -0.02, 0.01;
+  return extrinsics;
+}
+
+std::vector<POCameraPose> cameraPosesFromImu(
+    const std::vector<POImuPose> &imu_poses,
+    const POCameraExtrinsics &extrinsics) {
+  std::vector<POCameraPose> camera_poses;
+  camera_poses.reserve(imu_poses.size());
+
+  for (const auto &imu_pose : imu_poses) {
+    camera_poses.push_back(
+        PoseOnlyGeometry::cameraPoseFromImu(
+            imu_pose, extrinsics));
+  }
+
+  return camera_poses;
+}
+
 std::vector<Eigen::Vector3d> bearingsFor(
     const Eigen::Vector3d &p_FinG,
     const std::vector<POCameraPose> &poses) {
@@ -145,6 +183,127 @@ Eigen::Matrix<double, 2, 6> numericalPoseJacobian(
   }
 
   return H_numeric;
+}
+
+Eigen::Matrix<double, 2, 6> numericalCloneJacobian(
+    const std::vector<Eigen::Vector3d> &bearings,
+    const std::vector<POImuPose> &imu_poses,
+    const POCameraExtrinsics &extrinsics,
+    int pose_index,
+    double epsilon = 1e-7) {
+
+  require(pose_index >= 0 && pose_index < 3, "invalid clone index");
+
+  Eigen::Matrix<double, 2, 6> H_numeric;
+
+  for (int column = 0; column < 6; ++column) {
+    Eigen::Vector2d residual_plus;
+    Eigen::Vector2d residual_minus;
+
+    for (int sign : {1, -1}) {
+      auto perturbed = imu_poses;
+      POImuPose &pose =
+          perturbed.at(static_cast<std::size_t>(pose_index));
+
+      if (column < 3) {
+        Eigen::Vector3d delta = Eigen::Vector3d::Zero();
+        delta(column) = static_cast<double>(sign) * epsilon;
+        pose.R_GtoI =
+            (Eigen::Matrix3d::Identity() -
+             PoseOnlyGeometry::skew(delta)) *
+            pose.R_GtoI;
+      } else {
+        Eigen::Vector3d delta = Eigen::Vector3d::Zero();
+        delta(column - 3) = static_cast<double>(sign) * epsilon;
+        pose.p_IinG += delta;
+      }
+
+      const auto camera_poses =
+          cameraPosesFromImu(perturbed, extrinsics);
+
+      Eigen::Vector2d residual;
+      require(
+          PoseOnlyGeometry::normalizedResidual(
+              bearings[0], bearings[1], bearings[2],
+              camera_poses[0], camera_poses[1], camera_poses[2],
+              residual),
+          "clone finite-difference residual rejected");
+
+      if (sign > 0) {
+        residual_plus = residual;
+      } else {
+        residual_minus = residual;
+      }
+    }
+
+    H_numeric.col(column) =
+        (residual_plus - residual_minus) / (2.0 * epsilon);
+  }
+
+  return H_numeric;
+}
+
+void testCameraToCloneJacobianBridge() {
+  const Eigen::Vector3d p_FinG(0.4, 0.15, 5.0);
+  const auto imu_poses = makeImuScene(0.30);
+  const auto extrinsics = makeExtrinsics();
+  const auto camera_poses =
+      cameraPosesFromImu(imu_poses, extrinsics);
+  const auto bearings = bearingsFor(p_FinG, camera_poses);
+
+  Eigen::Matrix<double, 2, 6> H_camera_i;
+  Eigen::Matrix<double, 2, 6> H_camera_j;
+  Eigen::Matrix<double, 2, 6> H_camera_l;
+
+  require(
+      PoseOnlyGeometry::allPoseJacobians(
+          bearings[0], bearings[1], bearings[2],
+          camera_poses[0], camera_poses[1], camera_poses[2],
+          H_camera_i, H_camera_j, H_camera_l),
+      "camera-pose Jacobians rejected");
+
+  Eigen::Matrix<double, 2, 6> H_clone_i;
+  Eigen::Matrix<double, 2, 6> H_clone_j;
+  Eigen::Matrix<double, 2, 6> H_clone_l;
+
+  require(
+      PoseOnlyGeometry::mapCameraJacobianToClone(
+          H_camera_i, imu_poses[0], extrinsics, H_clone_i),
+      "base-i clone mapping rejected");
+  require(
+      PoseOnlyGeometry::mapCameraJacobianToClone(
+          H_camera_j, imu_poses[1], extrinsics, H_clone_j),
+      "base-j clone mapping rejected");
+  require(
+      PoseOnlyGeometry::mapCameraJacobianToClone(
+          H_camera_l, imu_poses[2], extrinsics, H_clone_l),
+      "target clone mapping rejected");
+
+  const Eigen::Matrix<double, 2, 6> H_numeric_i =
+      numericalCloneJacobian(
+          bearings, imu_poses, extrinsics, 0);
+  const Eigen::Matrix<double, 2, 6> H_numeric_j =
+      numericalCloneJacobian(
+          bearings, imu_poses, extrinsics, 1);
+  const Eigen::Matrix<double, 2, 6> H_numeric_l =
+      numericalCloneJacobian(
+          bearings, imu_poses, extrinsics, 2);
+
+  const double error_i =
+      (H_clone_i - H_numeric_i).cwiseAbs().maxCoeff();
+  const double error_j =
+      (H_clone_j - H_numeric_j).cwiseAbs().maxCoeff();
+  const double error_l =
+      (H_clone_l - H_numeric_l).cwiseAbs().maxCoeff();
+  const double max_error =
+      std::max(error_i, std::max(error_j, error_l));
+
+  require(max_error < 1e-6, "camera-to-clone Jacobian mismatch");
+
+  std::cout
+      << "PASS camera-to-clone Jacobian bridge: base_i_error="
+      << error_i << " base_j_error=" << error_j
+      << " target_error=" << error_l << "\n";
 }
 
 void testTargetPoseJacobian() {
@@ -448,6 +607,7 @@ int main() {
     testExactForwardModel();
     testTargetPoseJacobian();
     testAllPoseJacobians();
+    testCameraToCloneJacobianBridge();
     testRandomizedPoseJacobians();
     testFarLandmark();
     testPureRotationRejected();

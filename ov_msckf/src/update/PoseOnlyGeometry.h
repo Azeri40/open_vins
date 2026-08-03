@@ -21,6 +21,16 @@ struct POCameraPose {
   Eigen::Vector3d p_CinG = Eigen::Vector3d::Zero();
 };
 
+struct POImuPose {
+  Eigen::Matrix3d R_GtoI = Eigen::Matrix3d::Identity();
+  Eigen::Vector3d p_IinG = Eigen::Vector3d::Zero();
+};
+
+struct POCameraExtrinsics {
+  Eigen::Matrix3d R_ItoC = Eigen::Matrix3d::Identity();
+  Eigen::Vector3d p_IinC = Eigen::Vector3d::Zero();
+};
+
 struct PODepthResult {
   bool valid = false;
   double depth = 0.0;
@@ -32,6 +42,21 @@ struct PODepthResult {
 class PoseOnlyGeometry {
 public:
   static Eigen::Matrix3d skew(const Eigen::Vector3d &v);
+
+  static POCameraPose cameraPoseFromImu(
+      const POImuPose &imu_pose,
+      const POCameraExtrinsics &extrinsics);
+
+  static bool cameraPoseErrorJacobian(
+      const POImuPose &imu_pose,
+      const POCameraExtrinsics &extrinsics,
+      Eigen::Matrix<double, 6, 6> &J_camera_clone);
+
+  static bool mapCameraJacobianToClone(
+      const Eigen::Matrix<double, 2, 6> &H_camera,
+      const POImuPose &imu_pose,
+      const POCameraExtrinsics &extrinsics,
+      Eigen::Matrix<double, 2, 6> &H_clone);
 
   static PODepthResult depthFromBasePair(
       const Eigen::Vector3d &x_i,
