@@ -1,0 +1,73 @@
+/*
+ * OpenVINS Pose-Only geometry prototype.
+ *
+ * This module contains only the forward geometry used to validate the
+ * pose-only construction. It does not perform gating, EKF updates,
+ * feature deletion, or state modification.
+ */
+
+#pragma once
+
+#include <Eigen/Dense>
+
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace ov_msckf {
+
+struct POCameraPose {
+  Eigen::Matrix3d R_GtoC = Eigen::Matrix3d::Identity();
+  Eigen::Vector3d p_CinG = Eigen::Vector3d::Zero();
+};
+
+struct PODepthResult {
+  bool valid = false;
+  double depth = 0.0;
+  double parallax = 0.0;
+  double baseline = 0.0;
+  std::string reason;
+};
+
+class PoseOnlyGeometry {
+public:
+  static Eigen::Matrix3d skew(const Eigen::Vector3d &v);
+
+  static PODepthResult depthFromBasePair(
+      const Eigen::Vector3d &x_i,
+      const Eigen::Vector3d &x_j,
+      const POCameraPose &pose_i,
+      const POCameraPose &pose_j,
+      double min_parallax = 1e-12,
+      double min_baseline = 1e-12);
+
+  static bool predictNormalized(
+      const Eigen::Vector3d &x_i,
+      double depth_i,
+      const POCameraPose &pose_i,
+      const POCameraPose &pose_l,
+      Eigen::Vector2d &z_hat,
+      Eigen::Vector3d *p_FinCl = nullptr,
+      double min_target_z = 1e-12);
+
+  static bool normalizedResidual(
+      const Eigen::Vector3d &x_i,
+      const Eigen::Vector3d &x_j,
+      const Eigen::Vector3d &x_l,
+      const POCameraPose &pose_i,
+      const POCameraPose &pose_j,
+      const POCameraPose &pose_l,
+      Eigen::Vector2d &residual,
+      PODepthResult *depth_result = nullptr,
+      double min_parallax = 1e-12,
+      double min_baseline = 1e-12,
+      double min_target_z = 1e-12);
+
+  static std::pair<int, int> selectMaxParallaxPair(
+      const std::vector<Eigen::Vector3d> &bearings,
+      const std::vector<POCameraPose> &poses,
+      double min_parallax = 1e-12,
+      double min_baseline = 1e-12);
+};
+
+} // namespace ov_msckf

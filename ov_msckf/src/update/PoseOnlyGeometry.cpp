@@ -1,0 +1,169 @@
+#include "PoseOnlyGeometry.h"
+
+#include <cmath>
+#include <limits>
+
+namespace ov_msckf {
+
+Eigen::Matrix3d PoseOnlyGeometry::skew(const Eigen::Vector3d &v) {
+  Eigen::Matrix3d S;
+  S << 0.0, -v.z(), v.y(),
+       v.z(), 0.0, -v.x(),
+       -v.y(), v.x(), 0.0;
+  return S;
+}
+
+PODepthResult PoseOnlyGeometry::depthFromBasePair(
+    const Eigen::Vector3d &x_i,
+    const Eigen::Vector3d &x_j,
+    const POCameraPose &pose_i,
+    const POCameraPose &pose_j,
+    double min_parallax,
+    double min_baseline) {
+
+  PODepthResult result;
+
+  if (!x_i.allFinite() || !x_j.allFinite() ||
+      !pose_i.R_GtoC.allFinite() || !pose_j.R_GtoC.allFinite() ||
+      !pose_i.p_CinG.allFinite() || !pose_j.p_CinG.allFinite()) {
+    result.reason = "non-finite input";
+    return result;
+  }
+
+  result.baseline = (pose_i.p_CinG - pose_j.p_CinG).norm();
+  if (!(result.baseline > min_baseline)) {
+    result.reason = "baseline below threshold";
+    return result;
+  }
+
+  const Eigen::Matrix3d R_CitoCj =
+      pose_j.R_GtoC * pose_i.R_GtoC.transpose();
+  const Eigen::Vector3d p_CiinCj =
+      pose_j.R_GtoC * (pose_i.p_CinG - pose_j.p_CinG);
+
+  const Eigen::Matrix3d Sxj = skew(x_j);
+  const double numerator = (Sxj * p_CiinCj).norm();
+  result.parallax = (Sxj * R_CitoCj * x_i).norm();
+
+  if (!std::isfinite(numerator) || !std::isfinite(result.parallax)) {
+    result.reason = "non-finite depth terms";
+    return result;
+  }
+
+  if (!(result.parallax > min_parallax)) {
+    result.reason = "parallax below threshold";
+    return result;
+  }
+
+  result.depth = numerator / result.parallax;
+  if (!std::isfinite(result.depth) || !(result.depth > 0.0)) {
+    result.reason = "invalid depth";
+    return result;
+  }
+
+  result.valid = true;
+  return result;
+}
+
+bool PoseOnlyGeometry::predictNormalized(
+    const Eigen::Vector3d &x_i,
+    double depth_i,
+    const POCameraPose &pose_i,
+    const POCameraPose &pose_l,
+    Eigen::Vector2d &z_hat,
+    Eigen::Vector3d *p_FinCl,
+    double min_target_z) {
+
+  if (!x_i.allFinite() || !std::isfinite(depth_i) ||
+      !(depth_i > 0.0) || !pose_i.R_GtoC.allFinite() ||
+      !pose_l.R_GtoC.allFinite() || !pose_i.p_CinG.allFinite() ||
+      !pose_l.p_CinG.allFinite()) {
+    return false;
+  }
+
+  const Eigen::Vector3d p_feature_in_Cl =
+      pose_l.R_GtoC *
+      (pose_i.R_GtoC.transpose() * (depth_i * x_i) +
+       pose_i.p_CinG - pose_l.p_CinG);
+
+  if (p_FinCl != nullptr) {
+    *p_FinCl = p_feature_in_Cl;
+  }
+
+  if (!p_feature_in_Cl.allFinite() ||
+      !(p_feature_in_Cl.z() > min_target_z)) {
+    return false;
+  }
+
+  z_hat << p_feature_in_Cl.x() / p_feature_in_Cl.z(),
+           p_feature_in_Cl.y() / p_feature_in_Cl.z();
+
+  return z_hat.allFinite();
+}
+
+bool PoseOnlyGeometry::normalizedResidual(
+    const Eigen::Vector3d &x_i,
+    const Eigen::Vector3d &x_j,
+    const Eigen::Vector3d &x_l,
+    const POCameraPose &pose_i,
+    const POCameraPose &pose_j,
+    const POCameraPose &pose_l,
+    Eigen::Vector2d &residual,
+    PODepthResult *depth_result,
+    double min_parallax,
+    double min_baseline,
+    double min_target_z) {
+
+  const PODepthResult depth = depthFromBasePair(
+      x_i, x_j, pose_i, pose_j, min_parallax, min_baseline);
+
+  if (depth_result != nullptr) {
+    *depth_result = depth;
+  }
+
+  if (!depth.valid || !x_l.allFinite()) {
+    return false;
+  }
+
+  Eigen::Vector2d z_hat;
+  if (!predictNormalized(
+          x_i, depth.depth, pose_i, pose_l, z_hat, nullptr, min_target_z)) {
+    return false;
+  }
+
+  residual = x_l.head<2>() - z_hat;
+  return residual.allFinite();
+}
+
+std::pair<int, int> PoseOnlyGeometry::selectMaxParallaxPair(
+    const std::vector<Eigen::Vector3d> &bearings,
+    const std::vector<POCameraPose> &poses,
+    double min_parallax,
+    double min_baseline) {
+
+  if (bearings.size() != poses.size() || bearings.size() < 2) {
+    return {-1, -1};
+  }
+
+  double best_score = -std::numeric_limits<double>::infinity();
+  std::pair<int, int> best_pair{-1, -1};
+
+  for (std::size_t i = 0; i + 1 < bearings.size(); ++i) {
+    for (std::size_t j = i + 1; j < bearings.size(); ++j) {
+      const PODepthResult result = depthFromBasePair(
+          bearings[i], bearings[j], poses[i], poses[j],
+          min_parallax, min_baseline);
+
+      if (result.valid && result.parallax > best_score) {
+        best_score = result.parallax;
+        best_pair = {
+            static_cast<int>(i),
+            static_cast<int>(j)};
+      }
+    }
+  }
+
+  return best_pair;
+}
+
+} // namespace ov_msckf
