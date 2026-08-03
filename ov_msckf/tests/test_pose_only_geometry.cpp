@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -90,6 +91,88 @@ std::vector<Eigen::Vector3d> bearingsFor(
   }
 
   return bearings;
+}
+
+Eigen::Matrix<double, 2, 6> numericalTargetPoseJacobian(
+    const std::vector<Eigen::Vector3d> &bearings,
+    const std::vector<POCameraPose> &poses,
+    double epsilon = 1e-7) {
+
+  Eigen::Matrix<double, 2, 6> H_numeric;
+
+  for (int column = 0; column < 6; ++column) {
+    Eigen::Vector2d residual_plus;
+    Eigen::Vector2d residual_minus;
+
+    for (int sign : {1, -1}) {
+      auto perturbed = poses;
+      POCameraPose &target = perturbed[2];
+
+      if (column < 3) {
+        Eigen::Vector3d delta = Eigen::Vector3d::Zero();
+        delta(column) = static_cast<double>(sign) * epsilon;
+        target.R_GtoC =
+            (Eigen::Matrix3d::Identity() - PoseOnlyGeometry::skew(delta)) *
+            target.R_GtoC;
+      } else {
+        Eigen::Vector3d delta = Eigen::Vector3d::Zero();
+        delta(column - 3) = static_cast<double>(sign) * epsilon;
+        target.p_CinG += delta;
+      }
+
+      Eigen::Vector2d residual;
+      require(
+          PoseOnlyGeometry::normalizedResidual(
+              bearings[0], bearings[1], bearings[2],
+              perturbed[0], perturbed[1], perturbed[2],
+              residual),
+          "finite-difference residual rejected");
+
+      if (sign > 0) {
+        residual_plus = residual;
+      } else {
+        residual_minus = residual;
+      }
+    }
+
+    H_numeric.col(column) =
+        (residual_plus - residual_minus) / (2.0 * epsilon);
+  }
+
+  return H_numeric;
+}
+
+void testTargetPoseJacobian() {
+  const Eigen::Vector3d p_FinG(0.4, 0.15, 5.0);
+  const auto poses = makeScene(0.30);
+  const auto bearings = bearingsFor(p_FinG, poses);
+
+  const PODepthResult depth =
+      PoseOnlyGeometry::depthFromBasePair(
+          bearings[0], bearings[1], poses[0], poses[1]);
+  require(depth.valid, "target-Jacobian depth rejected");
+
+  Eigen::Matrix<double, 2, 6> H_analytic;
+  require(
+      PoseOnlyGeometry::targetPoseJacobian(
+          bearings[0], depth.depth,
+          poses[0], poses[2], H_analytic),
+      "analytical target Jacobian rejected");
+
+  const Eigen::Matrix<double, 2, 6> H_numeric =
+      numericalTargetPoseJacobian(bearings, poses);
+
+  const double max_error =
+      (H_analytic - H_numeric).cwiseAbs().maxCoeff();
+
+  require(H_analytic.allFinite(), "analytical target Jacobian non-finite");
+  require(H_numeric.allFinite(), "numerical target Jacobian non-finite");
+  require(max_error < 1e-6, "target-pose Jacobian mismatch");
+
+  std::cout << "PASS target-pose Jacobian: max_error="
+            << max_error << "\n";
+  std::cout << "Analytical:\n" << H_analytic << "\n";
+  std::cout << "Numerical:\n" << H_numeric << "\n";
 }
 
 void testExactForwardModel() {
@@ -249,6 +332,7 @@ void testNonFiniteRejected() {
 int main() {
   try {
     testExactForwardModel();
+    testTargetPoseJacobian();
     testFarLandmark();
     testPureRotationRejected();
     testBasePairSwap();

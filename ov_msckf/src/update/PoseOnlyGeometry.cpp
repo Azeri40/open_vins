@@ -101,6 +101,61 @@ bool PoseOnlyGeometry::predictNormalized(
   return z_hat.allFinite();
 }
 
+bool PoseOnlyGeometry::normalizationJacobian(
+    const Eigen::Vector3d &p_FinC,
+    Eigen::Matrix<double, 2, 3> &J_pi,
+    double min_target_z) {
+
+  if (!p_FinC.allFinite() || !(p_FinC.z() > min_target_z)) {
+    return false;
+  }
+
+  const double inv_z = 1.0 / p_FinC.z();
+  const double inv_z_squared = inv_z * inv_z;
+
+  J_pi << inv_z, 0.0, -p_FinC.x() * inv_z_squared,
+          0.0, inv_z, -p_FinC.y() * inv_z_squared;
+
+  return J_pi.allFinite();
+}
+
+bool PoseOnlyGeometry::targetPoseJacobian(
+    const Eigen::Vector3d &x_i,
+    double depth_i,
+    const POCameraPose &pose_i,
+    const POCameraPose &pose_l,
+    Eigen::Matrix<double, 2, 6> &H_target,
+    Eigen::Vector3d *p_FinCl,
+    double min_target_z) {
+
+  Eigen::Vector2d z_hat;
+  Eigen::Vector3d p_feature_in_Cl;
+
+  if (!predictNormalized(
+          x_i, depth_i, pose_i, pose_l,
+          z_hat, &p_feature_in_Cl, min_target_z)) {
+    return false;
+  }
+
+  Eigen::Matrix<double, 2, 3> J_pi;
+  if (!normalizationJacobian(p_feature_in_Cl, J_pi, min_target_z)) {
+    return false;
+  }
+
+  // Residual convention: measured minus predicted.
+  // Rotation perturbation: R' = (I - [dtheta]x) R.
+  H_target.template block<2, 3>(0, 0) =
+      -J_pi * skew(p_feature_in_Cl);
+  H_target.template block<2, 3>(0, 3) =
+      J_pi * pose_l.R_GtoC;
+
+  if (p_FinCl != nullptr) {
+    *p_FinCl = p_feature_in_Cl;
+  }
+
+  return H_target.allFinite();
+}
+
 bool PoseOnlyGeometry::normalizedResidual(
     const Eigen::Vector3d &x_i,
     const Eigen::Vector3d &x_j,

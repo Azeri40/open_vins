@@ -50,6 +50,20 @@ public:
       Eigen::Vector3d *p_FinCl = nullptr,
       double min_target_z = 1e-12);
 
+  static bool normalizationJacobian(
+      const Eigen::Vector3d &p_FinC,
+      Eigen::Matrix<double, 2, 3> &J_pi,
+      double min_target_z = 1e-12);
+
+  static bool targetPoseJacobian(
+      const Eigen::Vector3d &x_i,
+      double depth_i,
+      const POCameraPose &pose_i,
+      const POCameraPose &pose_l,
+      Eigen::Matrix<double, 2, 6> &H_target,
+      Eigen::Vector3d *p_FinCl = nullptr,
+      double min_target_z = 1e-12);
+
   static bool normalizedResidual(
       const Eigen::Vector3d &x_i,
       const Eigen::Vector3d &x_j,
