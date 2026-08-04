@@ -81,7 +81,29 @@ bool UpdaterPOMSCKF::update(
   _last_stats = UpdaterPOMSCKFStats{};
   _last_stats.features_input = feature_vec.size();
 
+  // PO_FUNCTIONAL_DIAGNOSTICS_V1
+  const auto emit_stats = [&](const char *stage) {
+    PRINT_ALL(
+        "[PO-MSCKF]: stage=%s input=%d remaining=%d clean=%d "
+        "too_short=%d build_reject=%d numerical_reject=%d "
+        "chi2_reject=%d accepted=%d rows=%d->%d cols=%d ekf=%d\n",
+        stage,
+        static_cast<int>(_last_stats.features_input),
+        static_cast<int>(feature_vec.size()),
+        static_cast<int>(_last_stats.features_after_cleaning),
+        static_cast<int>(_last_stats.features_too_short),
+        static_cast<int>(_last_stats.features_build_rejected),
+        static_cast<int>(_last_stats.features_numerical_rejected),
+        static_cast<int>(_last_stats.features_chi2_rejected),
+        static_cast<int>(_last_stats.features_accepted),
+        static_cast<int>(_last_stats.raw_residual_rows),
+        static_cast<int>(_last_stats.compressed_residual_rows),
+        static_cast<int>(_last_stats.active_state_columns),
+        static_cast<int>(_last_stats.ekf_update_applied));
+  };
+
   if (!state || feature_vec.empty()) {
+    emit_stats("invalid_or_empty_input");
     return false;
   }
 
@@ -92,6 +114,7 @@ bool UpdaterPOMSCKF::update(
         YELLOW
         "[PO-MSCKF]: invalid updater noise or chi-square options\n"
         RESET);
+    emit_stats("invalid_options");
     return false;
   }
 
@@ -131,6 +154,7 @@ bool UpdaterPOMSCKF::update(
       feature_vec.size();
 
   if (feature_vec.empty()) {
+    emit_stats("after_cleaning_empty");
     return false;
   }
 
@@ -148,6 +172,7 @@ bool UpdaterPOMSCKF::update(
 
   if (max_measurement_rows == 0 ||
       max_state_columns == 0) {
+    emit_stats("zero_capacity");
     return false;
   }
 
@@ -187,8 +212,13 @@ bool UpdaterPOMSCKF::update(
       continue;
     }
 
+    // PO_EKF_SIGN_FIX_V1
+    // The geometry/builder layer returns the finite-difference Jacobian
+    // of r = z_measured - h(x), i.e. dr/dx. OpenVINS EKFUpdate consumes
+    // the same innovation r together with H = dh/dx, so negate once at
+    // this boundary. H*P*H^T and chi-square gating are sign-invariant.
     Eigen::MatrixXd H =
-        bridge_result.measurement.H_clones;
+        -bridge_result.measurement.H_clones;
     Eigen::VectorXd residual =
         bridge_result.measurement.residual;
     const auto &state_order =
@@ -333,6 +363,7 @@ bool UpdaterPOMSCKF::update(
 
   if (used_rows == 0 ||
       used_columns == 0) {
+    emit_stats("no_accepted_rows");
     return false;
   }
 
@@ -359,6 +390,7 @@ bool UpdaterPOMSCKF::update(
       H_big.rows() != residual_big.rows() ||
       !H_big.allFinite() ||
       !residual_big.allFinite()) {
+    emit_stats("compression_invalid");
     return false;
   }
 
@@ -381,17 +413,7 @@ bool UpdaterPOMSCKF::update(
 
   _last_stats.ekf_update_applied = true;
 
-  PRINT_ALL(
-      "[PO-MSCKF]: considered=%d clean=%d accepted=%d "
-      "build_reject=%d chi2_reject=%d rows=%d->%d cols=%d\n",
-      static_cast<int>(_last_stats.features_input),
-      static_cast<int>(_last_stats.features_after_cleaning),
-      static_cast<int>(_last_stats.features_accepted),
-      static_cast<int>(_last_stats.features_build_rejected),
-      static_cast<int>(_last_stats.features_chi2_rejected),
-      static_cast<int>(_last_stats.raw_residual_rows),
-      static_cast<int>(_last_stats.compressed_residual_rows),
-      static_cast<int>(_last_stats.active_state_columns));
+  emit_stats("ekf_update");
 
   return true;
 }

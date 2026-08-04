@@ -4,6 +4,7 @@
 #include "state/StateHelper.h"
 #include "types/PoseJPL.h"
 #include "update/PoseOnlyGeometry.h"
+#include "update/PoseOnlyFeatureBridge.h"
 #include "update/UpdaterPOMSCKF.h"
 
 #include <Eigen/Dense>
@@ -21,6 +22,8 @@ using ov_msckf::POCameraExtrinsics;
 using ov_msckf::POCameraPose;
 using ov_msckf::POImuPose;
 using ov_msckf::PoseOnlyFeatureBuilderOptions;
+using ov_msckf::PoseOnlyFeatureBridge;
+using ov_msckf::PoseOnlyFeatureBridgeResult;
 using ov_msckf::PoseOnlyGeometry;
 using ov_msckf::State;
 using ov_msckf::StateHelper;
@@ -274,6 +277,22 @@ void testAcceptedFeatureUpdatesState() {
   std::vector<std::shared_ptr<ov_core::Feature>>
       features{feature};
 
+  PoseOnlyFeatureBridgeResult measurement_before;
+  require(
+      PoseOnlyFeatureBridge::build(
+          fixture.state,
+          feature,
+          builderOptions(),
+          measurement_before),
+      "failed to build pre-update PO measurement");
+
+  const double residual_norm_before =
+      measurement_before.measurement.residual.norm();
+
+  require(
+      residual_norm_before > 0.0,
+      "pre-update innovation is unexpectedly zero");
+
   const Eigen::VectorXd current_before =
       fixture.state->_clones_IMU.at(10.2)->value();
 
@@ -327,6 +346,29 @@ void testAcceptedFeatureUpdatesState() {
   require(
       (current_after - current_before).norm() > 0.0,
       "current clone estimate did not change");
+
+  PoseOnlyFeatureBridgeResult measurement_after;
+  require(
+      PoseOnlyFeatureBridge::build(
+          fixture.state,
+          feature,
+          builderOptions(),
+          measurement_after),
+      "failed to build post-update PO measurement");
+
+  const double residual_norm_after =
+      measurement_after.measurement.residual.norm();
+
+  require(
+      residual_norm_after < residual_norm_before,
+      "accepted EKF update increased the PO innovation");
+
+  std::cout
+      << "PO innovation norm: "
+      << residual_norm_before
+      << " -> "
+      << residual_norm_after
+      << "\n";
 
   require(
       fixture.state->_clones_IMU.at(10.2)
