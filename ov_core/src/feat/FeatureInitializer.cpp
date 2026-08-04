@@ -27,8 +27,31 @@
 
 using namespace ov_core;
 
+const char *ov_core::featureInitializerFailureReasonToken(
+    FeatureInitializerFailureReason reason) {
+  switch (reason) {
+    case FeatureInitializerFailureReason::None:
+      return "none";
+    case FeatureInitializerFailureReason::TriangulationCondition:
+      return "triangulation_condition";
+    case FeatureInitializerFailureReason::TriangulationDepth:
+      return "triangulation_depth";
+    case FeatureInitializerFailureReason::TriangulationNonfinite:
+      return "triangulation_nonfinite";
+    case FeatureInitializerFailureReason::RefinementDepth:
+      return "refinement_depth";
+    case FeatureInitializerFailureReason::RefinementBaseline:
+      return "refinement_baseline";
+    case FeatureInitializerFailureReason::RefinementNonfinite:
+      return "refinement_nonfinite";
+  }
+  return "unknown";
+}
+
 bool FeatureInitializer::single_triangulation(std::shared_ptr<Feature> feat,
                                               std::unordered_map<size_t, std::unordered_map<double, ClonePose>> &clonesCAM) {
+
+  _last_failure_reason = FeatureInitializerFailureReason::None;
 
   // Total number of measurements
   // Also set the first measurement to be the anchor frame
@@ -102,6 +125,17 @@ bool FeatureInitializer::single_triangulation(std::shared_ptr<Feature> feat,
   // Then set the flag for bad (i.e. set z-axis to nan)
   if (std::abs(condA) > _options.max_cond_number || p_f(2, 0) < _options.min_dist || p_f(2, 0) > _options.max_dist ||
       std::isnan(p_f.norm())) {
+    if (std::isnan(p_f.norm())) {
+      _last_failure_reason =
+          FeatureInitializerFailureReason::TriangulationNonfinite;
+    } else if (p_f(2, 0) < _options.min_dist ||
+               p_f(2, 0) > _options.max_dist) {
+      _last_failure_reason =
+          FeatureInitializerFailureReason::TriangulationDepth;
+    } else {
+      _last_failure_reason =
+          FeatureInitializerFailureReason::TriangulationCondition;
+    }
     return false;
   }
 
@@ -113,6 +147,8 @@ bool FeatureInitializer::single_triangulation(std::shared_ptr<Feature> feat,
 
 bool FeatureInitializer::single_triangulation_1d(std::shared_ptr<Feature> feat,
                                                  std::unordered_map<size_t, std::unordered_map<double, ClonePose>> &clonesCAM) {
+
+  _last_failure_reason = FeatureInitializerFailureReason::None;
 
   // Total number of measurements
   // Also set the first measurement to be the anchor frame
@@ -185,6 +221,9 @@ bool FeatureInitializer::single_triangulation_1d(std::shared_ptr<Feature> feat,
 
   // Then set the flag for bad (i.e. set z-axis to nan)
   if (p_f(2, 0) < _options.min_dist || p_f(2, 0) > _options.max_dist || std::isnan(p_f.norm())) {
+    _last_failure_reason = std::isnan(p_f.norm())
+        ? FeatureInitializerFailureReason::TriangulationNonfinite
+        : FeatureInitializerFailureReason::TriangulationDepth;
     return false;
   }
 
@@ -196,6 +235,8 @@ bool FeatureInitializer::single_triangulation_1d(std::shared_ptr<Feature> feat,
 
 bool FeatureInitializer::single_gaussnewton(std::shared_ptr<Feature> feat,
                                             std::unordered_map<size_t, std::unordered_map<double, ClonePose>> &clonesCAM) {
+
+  _last_failure_reason = FeatureInitializerFailureReason::None;
 
   // Get into inverse depth
   double rho = 1 / feat->p_FinA(2);
@@ -366,6 +407,17 @@ bool FeatureInitializer::single_gaussnewton(std::shared_ptr<Feature> feat,
   // 3. If the baseline ratio is large
   if (feat->p_FinA(2) < _options.min_dist || feat->p_FinA(2) > _options.max_dist ||
       (feat->p_FinA.norm() / base_line_max) > _options.max_baseline || std::isnan(feat->p_FinA.norm())) {
+    if (std::isnan(feat->p_FinA.norm())) {
+      _last_failure_reason =
+          FeatureInitializerFailureReason::RefinementNonfinite;
+    } else if (feat->p_FinA(2) < _options.min_dist ||
+               feat->p_FinA(2) > _options.max_dist) {
+      _last_failure_reason =
+          FeatureInitializerFailureReason::RefinementDepth;
+    } else {
+      _last_failure_reason =
+          FeatureInitializerFailureReason::RefinementBaseline;
+    }
     return false;
   }
 

@@ -30,6 +30,21 @@ namespace ov_core {
 
 class Feature;
 
+// Diagnostic-only reason associated with the most recent initializer call.
+// This does not alter triangulation or refinement acceptance behavior.
+enum class FeatureInitializerFailureReason {
+  None = 0,
+  TriangulationCondition,
+  TriangulationDepth,
+  TriangulationNonfinite,
+  RefinementDepth,
+  RefinementBaseline,
+  RefinementNonfinite
+};
+
+const char *featureInitializerFailureReasonToken(
+    FeatureInitializerFailureReason reason);
+
 /**
  * @brief Class that triangulates feature
  *
@@ -127,9 +142,18 @@ public:
    */
   const FeatureInitializerOptions config() { return _options; }
 
+  /// Diagnostic reason from the most recent initializer operation.
+  FeatureInitializerFailureReason last_failure_reason() const {
+    return _last_failure_reason;
+  }
+
 protected:
   /// Contains options for the initializer process
   FeatureInitializerOptions _options;
+
+  /// Last diagnostic failure reason; acceptance behavior is unchanged.
+  FeatureInitializerFailureReason _last_failure_reason =
+      FeatureInitializerFailureReason::None;
 
   /**
    * @brief Helper function for the gauss newton method that computes error of the given estimate

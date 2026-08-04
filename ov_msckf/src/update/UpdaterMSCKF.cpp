@@ -35,9 +35,159 @@
 #include <boost/date_time/posix_time/posix_time.hpp>
 #include <boost/math/distributions/chi_squared.hpp>
 
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <limits>
+#include <utility>
+#include <vector>
+
 using namespace ov_core;
 using namespace ov_type;
 using namespace ov_msckf;
+
+namespace {
+
+int countFeatureMeasurements(const Feature &feature) {
+  int count = 0;
+  for (const auto &camera_entry : feature.timestamps) {
+    count += static_cast<int>(camera_entry.second.size());
+  }
+  return count;
+}
+
+int countFeatureCameras(const Feature &feature) {
+  int count = 0;
+  for (const auto &camera_entry : feature.timestamps) {
+    if (!camera_entry.second.empty()) {
+      ++count;
+    }
+  }
+  return count;
+}
+
+double firstFeatureTimestamp(const Feature &feature) {
+  double value = std::numeric_limits<double>::infinity();
+  for (const auto &camera_entry : feature.timestamps) {
+    for (double timestamp : camera_entry.second) {
+      value = std::min(value, timestamp);
+    }
+  }
+  return std::isfinite(value)
+      ? value
+      : std::numeric_limits<double>::quiet_NaN();
+}
+
+double lastFeatureTimestamp(const Feature &feature) {
+  double value = -std::numeric_limits<double>::infinity();
+  for (const auto &camera_entry : feature.timestamps) {
+    for (double timestamp : camera_entry.second) {
+      value = std::max(value, timestamp);
+    }
+  }
+  return std::isfinite(value)
+      ? value
+      : std::numeric_limits<double>::quiet_NaN();
+}
+
+std::uint64_t featureObservationSignature(const Feature &feature) {
+  std::vector<std::pair<std::size_t, double>> observations;
+  for (const auto &camera_entry : feature.timestamps) {
+    for (double timestamp : camera_entry.second) {
+      observations.emplace_back(camera_entry.first, timestamp);
+    }
+  }
+
+  std::sort(
+      observations.begin(),
+      observations.end(),
+      [](const auto &lhs, const auto &rhs) {
+        if (lhs.first != rhs.first) {
+          return lhs.first < rhs.first;
+        }
+        return lhs.second < rhs.second;
+      });
+
+  std::uint64_t hash = 1469598103934665603ULL;
+  const std::uint64_t prime = 1099511628211ULL;
+
+  for (const auto &observation : observations) {
+    const std::uint64_t camera =
+        static_cast<std::uint64_t>(observation.first);
+    std::uint64_t timestamp_bits = 0;
+    static_assert(
+        sizeof(timestamp_bits) == sizeof(observation.second),
+        "double and uint64_t size mismatch");
+    std::memcpy(
+        &timestamp_bits,
+        &observation.second,
+        sizeof(timestamp_bits));
+
+    hash ^= camera;
+    hash *= prime;
+    hash ^= timestamp_bits;
+    hash *= prime;
+  }
+  return hash;
+}
+
+double featureAnchorDepth(const Feature &feature) {
+  return feature.p_FinA(2);
+}
+
+double residualRms(const Eigen::VectorXd &residual) {
+  if (residual.rows() < 1 || !residual.allFinite()) {
+    return std::numeric_limits<double>::quiet_NaN();
+  }
+  return std::sqrt(
+      residual.squaredNorm() /
+      static_cast<double>(residual.rows()));
+}
+
+void printFeatureDecision(
+    std::size_t update_id,
+    double update_timestamp,
+    const Feature &feature,
+    const char *decision,
+    const char *reason,
+    double depth,
+    double residual_rms,
+    double chi2,
+    int dof,
+    double chi2_threshold) {
+
+  const double chi2_per_dof =
+      dof > 0
+          ? chi2 / static_cast<double>(dof)
+          : std::numeric_limits<double>::quiet_NaN();
+
+  PRINT_ALL(
+      "[MSCKF-QUALITY]: update=%llu timestamp=%.9f "
+      "feature=%llu decision=%s reason=%s "
+      "observations=%d cameras=%d first_ts=%.9f last_ts=%.9f "
+      "signature=%llu depth=%.9e residual_rms=%.9e "
+      "chi2=%.9e dof=%d chi2_per_dof=%.9e threshold=%.9e\n",
+      static_cast<unsigned long long>(update_id),
+      update_timestamp,
+      static_cast<unsigned long long>(feature.featid),
+      decision,
+      reason,
+      countFeatureMeasurements(feature),
+      countFeatureCameras(feature),
+      firstFeatureTimestamp(feature),
+      lastFeatureTimestamp(feature),
+      static_cast<unsigned long long>(
+          featureObservationSignature(feature)),
+      depth,
+      residual_rms,
+      chi2,
+      dof,
+      chi2_per_dof,
+      chi2_threshold);
+}
+
+} // namespace
 
 UpdaterMSCKF::UpdaterMSCKF(UpdaterOptions &options, ov_core::FeatureInitializerOptions &feat_init_options) : _options(options) {
 
@@ -65,6 +215,53 @@ void UpdaterMSCKF::update(std::shared_ptr<State> state, std::vector<std::shared_
   boost::posix_time::ptime rT0, rT1, rT2, rT3, rT4, rT5;
   rT0 = boost::posix_time::microsec_clock::local_time();
 
+  const std::size_t diagnostic_update_id =
+      ++diagnostic_update_counter;
+  const double diagnostic_timestamp = state->_timestamp;
+  const std::size_t diagnostic_input = feature_vec.size();
+  std::size_t diagnostic_too_short = 0;
+  std::size_t diagnostic_triangulation_fail = 0;
+  std::size_t diagnostic_refinement_fail = 0;
+  std::size_t diagnostic_chi2_reject = 0;
+  std::size_t diagnostic_accepted = 0;
+
+  const auto printSummary =
+      [&](const char *stage,
+          std::size_t raw_rows,
+          std::size_t compressed_rows,
+          bool ekf_update) {
+        const std::size_t terminal_total =
+            diagnostic_too_short +
+            diagnostic_triangulation_fail +
+            diagnostic_refinement_fail +
+            diagnostic_chi2_reject +
+            diagnostic_accepted;
+        const long long accounting_delta =
+            static_cast<long long>(diagnostic_input) -
+            static_cast<long long>(terminal_total);
+
+        PRINT_ALL(
+            "[MSCKF-DIAG]: update=%llu timestamp=%.9f stage=%s "
+            "input=%d too_short=%d triangulation_fail=%d "
+            "refinement_fail=%d chi2_reject=%d accepted=%d "
+            "raw_rows=%d compressed_rows=%d accounting_delta=%lld "
+            "accounting_ok=%d ekf=%d\n",
+            static_cast<unsigned long long>(diagnostic_update_id),
+            diagnostic_timestamp,
+            stage,
+            static_cast<int>(diagnostic_input),
+            static_cast<int>(diagnostic_too_short),
+            static_cast<int>(diagnostic_triangulation_fail),
+            static_cast<int>(diagnostic_refinement_fail),
+            static_cast<int>(diagnostic_chi2_reject),
+            static_cast<int>(diagnostic_accepted),
+            static_cast<int>(raw_rows),
+            static_cast<int>(compressed_rows),
+            accounting_delta,
+            static_cast<int>(accounting_delta == 0),
+            static_cast<int>(ekf_update));
+      };
+
   // 0. Get all timestamps our clones are at (and thus valid measurement times)
   std::vector<double> clonetimes;
   for (const auto &clone_imu : state->_clones_IMU) {
@@ -86,6 +283,18 @@ void UpdaterMSCKF::update(std::shared_ptr<State> state, std::vector<std::shared_
 
     // Remove if we don't have enough
     if (ct_meas < 2) {
+      printFeatureDecision(
+          diagnostic_update_id,
+          diagnostic_timestamp,
+          *(*it0),
+          "too_short",
+          "fewer_than_two_measurements",
+          std::numeric_limits<double>::quiet_NaN(),
+          std::numeric_limits<double>::quiet_NaN(),
+          std::numeric_limits<double>::quiet_NaN(),
+          0,
+          std::numeric_limits<double>::quiet_NaN());
+      ++diagnostic_too_short;
       (*it0)->to_delete = true;
       it0 = feature_vec.erase(it0);
     } else {
@@ -125,15 +334,49 @@ void UpdaterMSCKF::update(std::shared_ptr<State> state, std::vector<std::shared_
     } else {
       success_tri = initializer_feat->single_triangulation(*it1, clones_cam);
     }
+    const FeatureInitializerFailureReason triangulation_reason =
+        initializer_feat->last_failure_reason();
 
-    // Gauss-newton refine the feature
+    // Gauss-newton refine the feature. This remains in its original
+    // location to ensure the instrumentation does not alter behavior.
     bool success_refine = true;
     if (initializer_feat->config().refine_features) {
       success_refine = initializer_feat->single_gaussnewton(*it1, clones_cam);
     }
+    const FeatureInitializerFailureReason refinement_reason =
+        initializer_feat->last_failure_reason();
 
     // Remove the feature if not a success
     if (!success_tri || !success_refine) {
+      const bool triangulation_failed = !success_tri;
+      const char *decision = triangulation_failed
+          ? "triangulation_fail"
+          : "refinement_fail";
+      const FeatureInitializerFailureReason failure_reason =
+          triangulation_failed
+              ? triangulation_reason
+              : refinement_reason;
+
+      printFeatureDecision(
+          diagnostic_update_id,
+          diagnostic_timestamp,
+          *(*it1),
+          decision,
+          featureInitializerFailureReasonToken(failure_reason),
+          success_tri
+              ? featureAnchorDepth(*(*it1))
+              : std::numeric_limits<double>::quiet_NaN(),
+          std::numeric_limits<double>::quiet_NaN(),
+          std::numeric_limits<double>::quiet_NaN(),
+          0,
+          std::numeric_limits<double>::quiet_NaN());
+
+      if (triangulation_failed) {
+        ++diagnostic_triangulation_fail;
+      } else {
+        ++diagnostic_refinement_fail;
+      }
+
       (*it1)->to_delete = true;
       it1 = feature_vec.erase(it1);
       continue;
@@ -221,8 +464,25 @@ void UpdaterMSCKF::update(std::shared_ptr<State> state, std::vector<std::shared_
       PRINT_WARNING(YELLOW "chi2_check over the residual limit - %d\n" RESET, (int)res.rows());
     }
 
+    const double diagnostic_residual_rms = residualRms(res);
+    const double diagnostic_depth = featureAnchorDepth(*(*it2));
+    const double diagnostic_threshold =
+        _options.chi2_multipler * chi2_check;
+
     // Check if we should delete or not
-    if (chi2 > _options.chi2_multipler * chi2_check) {
+    if (chi2 > diagnostic_threshold) {
+      printFeatureDecision(
+          diagnostic_update_id,
+          diagnostic_timestamp,
+          *(*it2),
+          "chi2_reject",
+          "chi2_gate",
+          diagnostic_depth,
+          diagnostic_residual_rms,
+          chi2,
+          static_cast<int>(res.rows()),
+          diagnostic_threshold);
+      ++diagnostic_chi2_reject;
       (*it2)->to_delete = true;
       it2 = feature_vec.erase(it2);
       // PRINT_DEBUG("featid = %d\n", feat.featid);
@@ -232,6 +492,19 @@ void UpdaterMSCKF::update(std::shared_ptr<State> state, std::vector<std::shared_
       // PRINT_DEBUG(ss.str().c_str());
       continue;
     }
+
+    printFeatureDecision(
+        diagnostic_update_id,
+        diagnostic_timestamp,
+        *(*it2),
+        "accepted",
+        "passed_chi2",
+        diagnostic_depth,
+        diagnostic_residual_rms,
+        chi2,
+        static_cast<int>(res.rows()),
+        diagnostic_threshold);
+    ++diagnostic_accepted;
 
     // We are good!!! Append to our large H vector
     size_t ct_hx = 0;
@@ -264,6 +537,7 @@ void UpdaterMSCKF::update(std::shared_ptr<State> state, std::vector<std::shared_
 
   // Return if we don't have anything and resize our matrices
   if (ct_meas < 1) {
+    printSummary("no_accepted_rows", 0, 0, false);
     return;
   }
   assert(ct_meas <= max_meas_size);
@@ -271,9 +545,17 @@ void UpdaterMSCKF::update(std::shared_ptr<State> state, std::vector<std::shared_
   res_big.conservativeResize(ct_meas, 1);
   Hx_big.conservativeResize(ct_meas, ct_jacob);
 
+  const std::size_t diagnostic_raw_rows =
+      static_cast<std::size_t>(Hx_big.rows());
+
   // 5. Perform measurement compression
   UpdaterHelper::measurement_compress_inplace(Hx_big, res_big);
   if (Hx_big.rows() < 1) {
+    printSummary(
+        "compressed_empty",
+        diagnostic_raw_rows,
+        0,
+        false);
     return;
   }
   rT4 = boost::posix_time::microsec_clock::local_time();
@@ -284,6 +566,12 @@ void UpdaterMSCKF::update(std::shared_ptr<State> state, std::vector<std::shared_
   // 6. With all good features update the state
   StateHelper::EKFUpdate(state, Hx_order_big, Hx_big, res_big, R_big);
   rT5 = boost::posix_time::microsec_clock::local_time();
+
+  printSummary(
+      "ekf_update",
+      diagnostic_raw_rows,
+      static_cast<std::size_t>(Hx_big.rows()),
+      true);
 
   // Debug print timing information
   PRINT_ALL("[MSCKF-UP]: %.4f seconds to clean\n", (rT1 - rT0).total_microseconds() * 1e-6);
