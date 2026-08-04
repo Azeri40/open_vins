@@ -8,6 +8,7 @@
     <!-- mono or stereo and what ros bag to play -->
     <arg name="max_cameras" default="2" />
     <arg name="use_stereo"  default="true" />
+    <arg name="use_pose_only" default="false" />
     <arg name="bag_start"   default="0" /> <!-- v1-2: 0, mh1: 40, mh2: 35, mh3: 17.5, mh4-5: 15 -->
     <arg name="bag_rate"    default="1" />
     <arg name="dataset"     default="V1_01_easy" /> <!-- V1_01_easy, V1_02_medium, V2_02_medium -->
@@ -36,6 +37,7 @@
 
         <!-- world/filter parameters -->
         <param name="use_stereo"             type="bool"   value="$(arg use_stereo)" />
+        <param name="use_pose_only" type="bool" value="$(arg use_pose_only)" />
         <param name="max_cameras"            type="int"    value="$(arg max_cameras)" />
 
         <!-- timing statistics recording -->

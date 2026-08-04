@@ -40,6 +40,7 @@
 #include "state/State.h"
 #include "state/StateHelper.h"
 #include "update/UpdaterMSCKF.h"
+#include "update/UpdaterPOMSCKF.h"
 #include "update/UpdaterSLAM.h"
 #include "update/UpdaterZeroVelocity.h"
 
@@ -153,6 +154,9 @@ VioManager::VioManager(VioManagerOptions &params_) : thread_init_running(false),
 
   // Make the updater!
   updaterMSCKF = std::make_shared<UpdaterMSCKF>(params.msckf_options, params.featinit_options);
+  updaterPOMSCKF = std::make_shared<UpdaterPOMSCKF>(params.msckf_options);
+  PRINT_INFO("[VIO]: MSCKF visual updater mode: %s\n",
+             params.use_pose_only ? "POSE-ONLY" : "CONVENTIONAL");
   updaterSLAM = std::make_shared<UpdaterSLAM>(params.slam_options, params.aruco_options, params.featinit_options);
 
   // If we are using zero velocity updates, then create the updater
@@ -522,7 +526,11 @@ void VioManager::do_feature_propagate_update(const ov_core::CameraData &message)
   // NOTE: this should only really be used if you want to track a lot of features, or have limited computational resources
   if ((int)featsup_MSCKF.size() > state->_options.max_msckf_in_update)
     featsup_MSCKF.erase(featsup_MSCKF.begin(), featsup_MSCKF.end() - state->_options.max_msckf_in_update);
-  updaterMSCKF->update(state, featsup_MSCKF);
+  if (params.use_pose_only) {
+    updaterPOMSCKF->update(state, featsup_MSCKF);
+  } else {
+    updaterMSCKF->update(state, featsup_MSCKF);
+  }
   propagator->invalidate_cache();
   rT4 = boost::posix_time::microsec_clock::local_time();
 
@@ -563,10 +571,17 @@ void VioManager::do_feature_propagate_update(const ov_core::CameraData &message)
     good_features_MSCKF.clear();
   }
 
-  // Save all the MSCKF features used in the update
-  for (auto const &feat : featsup_MSCKF) {
-    good_features_MSCKF.push_back(feat->p_FinG);
-    feat->to_delete = true;
+  // Save conventional triangulated MSCKF points for visualization.
+  // The pose-only updater intentionally does not reconstruct p_FinG.
+  if (params.use_pose_only) {
+    for (auto const &feat : featsup_MSCKF) {
+      feat->to_delete = true;
+    }
+  } else {
+    for (auto const &feat : featsup_MSCKF) {
+      good_features_MSCKF.push_back(feat->p_FinG);
+      feat->to_delete = true;
+    }
   }
 
   //===================================================================================

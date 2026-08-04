@@ -79,6 +79,10 @@ struct VioManagerOptions {
   /// Delay, in seconds, that we should wait from init before we start estimating SLAM features
   double dt_slam_delay = 2.0;
 
+  /// Select the direct pose-only MSCKF visual updater.
+  /// False preserves the original OpenVINS update path.
+  bool use_pose_only = false;
+
   /// If we should try to use zero velocity update
   bool try_zupt = false;
 
@@ -112,6 +116,7 @@ struct VioManagerOptions {
     init_options.print_and_load(parser);
     if (parser != nullptr) {
       parser->parse_config("dt_slam_delay", dt_slam_delay);
+      parser->parse_config("use_pose_only", use_pose_only, false);
       parser->parse_config("try_zupt", try_zupt);
       parser->parse_config("zupt_max_velocity", zupt_max_velocity);
       parser->parse_config("zupt_noise_multiplier", zupt_noise_multiplier);
@@ -121,6 +126,7 @@ struct VioManagerOptions {
       parser->parse_config("record_timing_filepath", record_timing_filepath);
     }
     PRINT_DEBUG("  - dt_slam_delay: %.1f\n", dt_slam_delay);
+    PRINT_DEBUG("  - use pose-only MSCKF updater: %d\n", (int)use_pose_only);
     PRINT_DEBUG("  - zero_velocity_update: %d\n", try_zupt);
     PRINT_DEBUG("  - zupt_max_velocity: %.2f\n", zupt_max_velocity);
     PRINT_DEBUG("  - zupt_noise_multiplier: %.2f\n", zupt_noise_multiplier);

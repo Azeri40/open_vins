@@ -36,6 +36,11 @@ launch_args = [
         description="if we have more than 1 camera, if we should try to track stereo constraints between pairs",
     ),
     DeclareLaunchArgument(
+        name="use_pose_only",
+        default_value="false",
+        description="select the direct pose-only MSCKF visual updater",
+    ),
+    DeclareLaunchArgument(
         name="max_cameras",
         default_value="2",
         description="how many cameras we have 1 = mono, 2 = stereo, >2 = binocular (all mono tracking)",
@@ -83,6 +88,7 @@ def launch_setup(context):
         parameters=[
             {"verbosity": LaunchConfiguration("verbosity")},
             {"use_stereo": LaunchConfiguration("use_stereo")},
+            {"use_pose_only": LaunchConfiguration("use_pose_only")},
             {"max_cameras": LaunchConfiguration("max_cameras")},
             {"save_total_state": LaunchConfiguration("save_total_state")},
             {"config_path": config_path},
