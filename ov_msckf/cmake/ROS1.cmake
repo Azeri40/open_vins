@@ -89,6 +89,7 @@ list(APPEND LIBRARY_SOURCES
         src/update/PoseOnlyPixelModel.cpp
         src/update/PoseOnlyFeatureBuilder.cpp
         src/update/PoseOnlyFeatureBridge.cpp
+        src/update/UpdaterPOMSCKF.cpp
         src/update/UpdaterSLAM.cpp
         src/update/UpdaterZeroVelocity.cpp
 )

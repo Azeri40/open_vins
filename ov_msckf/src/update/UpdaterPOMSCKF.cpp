@@ -1,0 +1,399 @@
+#include "UpdaterPOMSCKF.h"
+
+#include "PoseOnlyFeatureBridge.h"
+#include "UpdaterHelper.h"
+
+#include "feat/Feature.h"
+#include "state/State.h"
+#include "state/StateHelper.h"
+#include "types/Type.h"
+#include "utils/colors.h"
+#include "utils/print.h"
+
+#include <boost/math/distributions/chi_squared.hpp>
+
+#include <Eigen/Cholesky>
+
+#include <algorithm>
+#include <cassert>
+#include <cmath>
+#include <limits>
+#include <unordered_map>
+
+namespace ov_msckf {
+namespace {
+
+std::size_t countMeasurements(
+    const ov_core::Feature &feature) {
+
+  std::size_t count = 0;
+  for (const auto &entry : feature.timestamps) {
+    count += entry.second.size();
+  }
+  return count;
+}
+
+bool finitePositive(double value) {
+  return std::isfinite(value) && value > 0.0;
+}
+
+} // namespace
+
+UpdaterPOMSCKF::UpdaterPOMSCKF(
+    const UpdaterOptions &options,
+    const PoseOnlyFeatureBuilderOptions &builder_options)
+    : _options(options),
+      _builder_options(builder_options) {
+
+  _options.sigma_pix_sq =
+      _options.sigma_pix * _options.sigma_pix;
+
+  for (int dof = 1; dof < 500; ++dof) {
+    boost::math::chi_squared distribution(dof);
+    _chi_squared_table[dof] =
+        boost::math::quantile(distribution, 0.95);
+  }
+}
+
+double UpdaterPOMSCKF::chiSquaredThreshold(
+    int degrees_of_freedom) const {
+
+  if (degrees_of_freedom < 1) {
+    return std::numeric_limits<double>::quiet_NaN();
+  }
+
+  const auto cached =
+      _chi_squared_table.find(degrees_of_freedom);
+
+  if (cached != _chi_squared_table.end()) {
+    return cached->second;
+  }
+
+  boost::math::chi_squared distribution(
+      degrees_of_freedom);
+  return boost::math::quantile(distribution, 0.95);
+}
+
+bool UpdaterPOMSCKF::update(
+    const std::shared_ptr<State> &state,
+    std::vector<std::shared_ptr<ov_core::Feature>> &feature_vec) {
+
+  _last_stats = UpdaterPOMSCKFStats{};
+  _last_stats.features_input = feature_vec.size();
+
+  if (!state || feature_vec.empty()) {
+    return false;
+  }
+
+  if (!finitePositive(_options.sigma_pix_sq) ||
+      !std::isfinite(_options.chi2_multipler) ||
+      _options.chi2_multipler < 0.0) {
+    PRINT_WARNING(
+        YELLOW
+        "[PO-MSCKF]: invalid updater noise or chi-square options\n"
+        RESET);
+    return false;
+  }
+
+  // Keep only measurements that correspond to active clone times.
+  std::vector<double> clone_times;
+  clone_times.reserve(state->_clones_IMU.size());
+
+  for (const auto &entry : state->_clones_IMU) {
+    clone_times.push_back(entry.first);
+  }
+
+  auto clean_it = feature_vec.begin();
+  while (clean_it != feature_vec.end()) {
+    const auto &feature = *clean_it;
+
+    if (!feature) {
+      clean_it = feature_vec.erase(clean_it);
+      ++_last_stats.features_build_rejected;
+      continue;
+    }
+
+    feature->clean_old_measurements(clone_times);
+
+    // Two observations define the base pair; at least one additional
+    // target observation is required to produce a residual.
+    if (countMeasurements(*feature) < 3) {
+      feature->to_delete = true;
+      clean_it = feature_vec.erase(clean_it);
+      ++_last_stats.features_too_short;
+      continue;
+    }
+
+    ++clean_it;
+  }
+
+  _last_stats.features_after_cleaning =
+      feature_vec.size();
+
+  if (feature_vec.empty()) {
+    return false;
+  }
+
+  std::size_t max_measurement_rows = 0;
+  for (const auto &feature : feature_vec) {
+    const std::size_t observations =
+        countMeasurements(*feature);
+    max_measurement_rows +=
+        2 * (observations - 2);
+  }
+
+  const std::size_t max_state_columns =
+      static_cast<std::size_t>(
+          state->max_covariance_size());
+
+  if (max_measurement_rows == 0 ||
+      max_state_columns == 0) {
+    return false;
+  }
+
+  Eigen::VectorXd residual_big =
+      Eigen::VectorXd::Zero(max_measurement_rows);
+
+  Eigen::MatrixXd H_big =
+      Eigen::MatrixXd::Zero(
+          max_measurement_rows,
+          max_state_columns);
+
+  std::unordered_map<
+      std::shared_ptr<ov_type::Type>,
+      std::size_t>
+      column_mapping;
+
+  std::vector<std::shared_ptr<ov_type::Type>>
+      state_order_big;
+
+  std::size_t used_rows = 0;
+  std::size_t used_columns = 0;
+
+  auto feature_it = feature_vec.begin();
+  while (feature_it != feature_vec.end()) {
+    const auto &feature = *feature_it;
+
+    PoseOnlyFeatureBridgeResult bridge_result;
+
+    if (!PoseOnlyFeatureBridge::build(
+            state,
+            feature,
+            _builder_options,
+            bridge_result)) {
+      feature->to_delete = true;
+      feature_it = feature_vec.erase(feature_it);
+      ++_last_stats.features_build_rejected;
+      continue;
+    }
+
+    Eigen::MatrixXd H =
+        bridge_result.measurement.H_clones;
+    Eigen::VectorXd residual =
+        bridge_result.measurement.residual;
+    const auto &state_order =
+        bridge_result.x_order;
+
+    if (H.rows() < 1 ||
+        H.cols() < 1 ||
+        H.rows() != residual.rows() ||
+        !H.allFinite() ||
+        !residual.allFinite()) {
+      feature->to_delete = true;
+      feature_it = feature_vec.erase(feature_it);
+      ++_last_stats.features_numerical_rejected;
+      continue;
+    }
+
+    Eigen::Index expected_columns = 0;
+    for (const auto &variable : state_order) {
+      if (!variable) {
+        expected_columns = -1;
+        break;
+      }
+      expected_columns += variable->size();
+    }
+
+    if (expected_columns < 1 ||
+        H.cols() != expected_columns) {
+      feature->to_delete = true;
+      feature_it = feature_vec.erase(feature_it);
+      ++_last_stats.features_numerical_rejected;
+      continue;
+    }
+
+    const Eigen::MatrixXd marginal_covariance =
+        StateHelper::get_marginal_covariance(
+            state,
+            state_order);
+
+    Eigen::MatrixXd innovation_covariance =
+        H * marginal_covariance * H.transpose();
+
+    innovation_covariance.diagonal().array() +=
+        _options.sigma_pix_sq;
+
+    Eigen::LLT<Eigen::MatrixXd> llt(
+        innovation_covariance);
+
+    if (llt.info() != Eigen::Success) {
+      feature->to_delete = true;
+      feature_it = feature_vec.erase(feature_it);
+      ++_last_stats.features_numerical_rejected;
+      continue;
+    }
+
+    const Eigen::VectorXd solved =
+        llt.solve(residual);
+
+    const double chi2 =
+        residual.dot(solved);
+
+    const int degrees_of_freedom =
+        static_cast<int>(residual.rows());
+
+    const double threshold =
+        chiSquaredThreshold(degrees_of_freedom);
+
+    if (!std::isfinite(chi2) ||
+        !std::isfinite(threshold)) {
+      feature->to_delete = true;
+      feature_it = feature_vec.erase(feature_it);
+      ++_last_stats.features_numerical_rejected;
+      continue;
+    }
+
+    if (chi2 >
+        _options.chi2_multipler * threshold) {
+      feature->to_delete = true;
+      feature_it = feature_vec.erase(feature_it);
+      ++_last_stats.features_chi2_rejected;
+      continue;
+    }
+
+    std::size_t local_column = 0;
+
+    for (const auto &variable : state_order) {
+      auto mapping_it =
+          column_mapping.find(variable);
+
+      if (mapping_it == column_mapping.end()) {
+        column_mapping.insert(
+            {variable, used_columns});
+
+        state_order_big.push_back(variable);
+        mapping_it =
+            column_mapping.find(variable);
+
+        used_columns +=
+            static_cast<std::size_t>(
+                variable->size());
+      }
+
+      const std::size_t destination_column =
+          mapping_it->second;
+
+      H_big.block(
+          static_cast<Eigen::Index>(used_rows),
+          static_cast<Eigen::Index>(
+              destination_column),
+          H.rows(),
+          variable->size()) =
+          H.block(
+              0,
+              static_cast<Eigen::Index>(
+                  local_column),
+              H.rows(),
+              variable->size());
+
+      local_column +=
+          static_cast<std::size_t>(
+              variable->size());
+    }
+
+    residual_big.segment(
+        static_cast<Eigen::Index>(used_rows),
+        residual.rows()) = residual;
+
+    used_rows +=
+        static_cast<std::size_t>(
+            residual.rows());
+
+    ++_last_stats.features_accepted;
+    ++feature_it;
+  }
+
+  // Match the conventional MSCKF feature lifecycle: accepted tracks
+  // have now been consumed and must not be reused.
+  for (const auto &feature : feature_vec) {
+    if (feature) {
+      feature->to_delete = true;
+    }
+  }
+
+  if (used_rows == 0 ||
+      used_columns == 0) {
+    return false;
+  }
+
+  assert(used_rows <= max_measurement_rows);
+  assert(used_columns <= max_state_columns);
+
+  residual_big.conservativeResize(
+      static_cast<Eigen::Index>(used_rows));
+
+  H_big.conservativeResize(
+      static_cast<Eigen::Index>(used_rows),
+      static_cast<Eigen::Index>(used_columns));
+
+  _last_stats.raw_residual_rows = used_rows;
+  _last_stats.active_state_columns =
+      used_columns;
+
+  UpdaterHelper::measurement_compress_inplace(
+      H_big,
+      residual_big);
+
+  if (H_big.rows() < 1 ||
+      residual_big.rows() < 1 ||
+      H_big.rows() != residual_big.rows() ||
+      !H_big.allFinite() ||
+      !residual_big.allFinite()) {
+    return false;
+  }
+
+  _last_stats.compressed_residual_rows =
+      static_cast<std::size_t>(
+          residual_big.rows());
+
+  const Eigen::MatrixXd R =
+      _options.sigma_pix_sq *
+      Eigen::MatrixXd::Identity(
+          residual_big.rows(),
+          residual_big.rows());
+
+  StateHelper::EKFUpdate(
+      state,
+      state_order_big,
+      H_big,
+      residual_big,
+      R);
+
+  _last_stats.ekf_update_applied = true;
+
+  PRINT_ALL(
+      "[PO-MSCKF]: considered=%d clean=%d accepted=%d "
+      "build_reject=%d chi2_reject=%d rows=%d->%d cols=%d\n",
+      static_cast<int>(_last_stats.features_input),
+      static_cast<int>(_last_stats.features_after_cleaning),
+      static_cast<int>(_last_stats.features_accepted),
+      static_cast<int>(_last_stats.features_build_rejected),
+      static_cast<int>(_last_stats.features_chi2_rejected),
+      static_cast<int>(_last_stats.raw_residual_rows),
+      static_cast<int>(_last_stats.compressed_residual_rows),
+      static_cast<int>(_last_stats.active_state_columns));
+
+  return true;
+}
+
+} // namespace ov_msckf
