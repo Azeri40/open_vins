@@ -33,6 +33,10 @@ struct UpdaterPOMSCKFStats {
   std::size_t features_too_short = 0;
   std::size_t features_build_rejected = 0;
   std::size_t features_numerical_rejected = 0;
+  std::size_t numerical_base_depth_rejected = 0;
+  std::size_t numerical_target_projection_rejected = 0;
+  std::size_t numerical_residual_rejected = 0;
+  std::size_t numerical_jacobian_rejected = 0;
   std::size_t features_chi2_rejected = 0;
   std::size_t features_accepted = 0;
 

@@ -8,11 +8,13 @@
 #pragma once
 
 #include "PoseOnlyGeometry.h"
+#include "PoseOnlyNumericalSafety.h"
 
 #include <Eigen/Dense>
 
 #include <cstddef>
 #include <memory>
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -46,6 +48,10 @@ struct PoseOnlyFeatureBuilderOptions {
   double min_baseline = 1e-12;
   double min_target_z = 1e-12;
 
+  // Conservative numerical backstops. These do not alter measurement
+  // covariance and are not statistical gating parameters.
+  PONumericalSafetyLimits numerical_safety;
+
   // Optional deterministic override for tests and ablations.
   // {-1,-1} means select the maximum-parallax pair.
   std::pair<int, int> base_pair_override{-1, -1};
@@ -63,6 +69,14 @@ struct PoseOnlyFeatureMeasurement {
   std::vector<std::size_t> target_observation_indices;
   std::pair<int, int> base_pair{-1, -1};
   PODepthResult depth_current;
+
+  // Populated only when construction stops at a numerical-safety guard.
+  PONumericalSafetyReason numerical_safety_reason =
+      PONumericalSafetyReason::None;
+  double numerical_safety_observed =
+      std::numeric_limits<double>::quiet_NaN();
+  double numerical_safety_limit =
+      std::numeric_limits<double>::quiet_NaN();
 
   std::string reason;
 };

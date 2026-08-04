@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <map>
 #include <set>
 #include <sstream>
@@ -51,6 +52,18 @@ bool PoseOnlyFeatureBuilder::build(
 
   output = PoseOnlyFeatureMeasurement{};
 
+  const auto numericalReject =
+      [&](PONumericalSafetyReason reason,
+          double observed,
+          double limit,
+          const std::string &message) {
+        output.numerical_safety_reason = reason;
+        output.numerical_safety_observed = observed;
+        output.numerical_safety_limit = limit;
+        output.reason = message;
+        return false;
+      };
+
   if (input_observations.size() < 3) {
     output.reason = "fewer than three observations";
     return false;
@@ -61,8 +74,10 @@ bool PoseOnlyFeatureBuilder::build(
       !(options.min_target_z >= 0.0) ||
       !std::isfinite(options.min_parallax) ||
       !std::isfinite(options.min_baseline) ||
-      !std::isfinite(options.min_target_z)) {
-    output.reason = "invalid builder thresholds";
+      !std::isfinite(options.min_target_z) ||
+      !PoseOnlyNumericalSafety::validLimits(
+          options.numerical_safety)) {
+    output.reason = "invalid builder thresholds or safety limits";
     return false;
   }
 
@@ -166,6 +181,19 @@ bool PoseOnlyFeatureBuilder::build(
     return false;
   }
 
+  const PONumericalSafetyResult current_depth_safety =
+      PoseOnlyNumericalSafety::checkBaseDepth(
+          output.depth_current.depth,
+          options.numerical_safety);
+
+  if (!current_depth_safety.valid) {
+    return numericalReject(
+        current_depth_safety.reason,
+        current_depth_safety.observed,
+        current_depth_safety.limit,
+        "current base depth exceeds numerical safety limit");
+  }
+
   // One six-column block per unique IMU-clone timestamp.
   std::map<double, std::size_t> timestamp_to_column;
   for (const auto &observation : output.observations) {
@@ -199,18 +227,121 @@ bool PoseOnlyFeatureBuilder::build(
       continue;
     }
 
-    Eigen::Vector2d predicted_normalized_current;
+    Eigen::Vector2d predicted_normalized_current =
+        Eigen::Vector2d::Constant(
+            std::numeric_limits<double>::quiet_NaN());
+    Eigen::Vector3d target_point_current =
+        Eigen::Vector3d::Constant(
+            std::numeric_limits<double>::quiet_NaN());
+
     if (!PoseOnlyGeometry::predictNormalized(
             bearings.at(base_i),
             output.depth_current.depth,
             camera_poses_current.at(base_i),
             camera_poses_current.at(target),
             predicted_normalized_current,
-            nullptr,
+            &target_point_current,
             options.min_target_z)) {
+      const PONumericalSafetyResult prediction_safety =
+          PoseOnlyNumericalSafety::checkTargetPrediction(
+              target_point_current,
+              predicted_normalized_current,
+              options.min_target_z,
+              options.numerical_safety);
+
+      return numericalReject(
+          prediction_safety.reason,
+          prediction_safety.observed,
+          prediction_safety.limit,
+          "current target prediction failed numerical safety");
+    }
+
+    const PONumericalSafetyResult current_prediction_safety =
+        PoseOnlyNumericalSafety::checkTargetPrediction(
+            target_point_current,
+            predicted_normalized_current,
+            options.min_target_z,
+            options.numerical_safety);
+
+    if (!current_prediction_safety.valid) {
+      return numericalReject(
+          current_prediction_safety.reason,
+          current_prediction_safety.observed,
+          current_prediction_safety.limit,
+          "current target prediction exceeds numerical safety limit");
+    }
+
+    const PODepthResult depth_linearization_preview =
+        PoseOnlyGeometry::depthFromBasePair(
+            bearings.at(base_i),
+            bearings.at(base_j),
+            camera_poses_linearization.at(base_i),
+            camera_poses_linearization.at(base_j),
+            options.min_parallax,
+            options.min_baseline);
+
+    if (!depth_linearization_preview.valid) {
       output.reason =
-          "current target prediction failed";
+          "linearization base depth failed: " +
+          depth_linearization_preview.reason;
       return false;
+    }
+
+    const PONumericalSafetyResult linearization_depth_safety =
+        PoseOnlyNumericalSafety::checkBaseDepth(
+            depth_linearization_preview.depth,
+            options.numerical_safety);
+
+    if (!linearization_depth_safety.valid) {
+      return numericalReject(
+          linearization_depth_safety.reason,
+          linearization_depth_safety.observed,
+          linearization_depth_safety.limit,
+          "linearization base depth exceeds numerical safety limit");
+    }
+
+    Eigen::Vector2d predicted_normalized_linearization =
+        Eigen::Vector2d::Constant(
+            std::numeric_limits<double>::quiet_NaN());
+    Eigen::Vector3d target_point_linearization =
+        Eigen::Vector3d::Constant(
+            std::numeric_limits<double>::quiet_NaN());
+
+    if (!PoseOnlyGeometry::predictNormalized(
+            bearings.at(base_i),
+            depth_linearization_preview.depth,
+            camera_poses_linearization.at(base_i),
+            camera_poses_linearization.at(target),
+            predicted_normalized_linearization,
+            &target_point_linearization,
+            options.min_target_z)) {
+      const PONumericalSafetyResult prediction_safety =
+          PoseOnlyNumericalSafety::checkTargetPrediction(
+              target_point_linearization,
+              predicted_normalized_linearization,
+              options.min_target_z,
+              options.numerical_safety);
+
+      return numericalReject(
+          prediction_safety.reason,
+          prediction_safety.observed,
+          prediction_safety.limit,
+          "linearization target prediction failed numerical safety");
+    }
+
+    const PONumericalSafetyResult linearization_prediction_safety =
+        PoseOnlyNumericalSafety::checkTargetPrediction(
+            target_point_linearization,
+            predicted_normalized_linearization,
+            options.min_target_z,
+            options.numerical_safety);
+
+    if (!linearization_prediction_safety.valid) {
+      return numericalReject(
+          linearization_prediction_safety.reason,
+          linearization_prediction_safety.observed,
+          linearization_prediction_safety.limit,
+          "linearization target prediction exceeds numerical safety limit");
     }
 
     Eigen::Matrix<double, 2, 6> H_camera_i;
@@ -232,9 +363,11 @@ bool PoseOnlyFeatureBuilder::build(
             options.min_parallax,
             options.min_baseline,
             options.min_target_z)) {
-      output.reason =
-          "linearization Jacobian failed";
-      return false;
+      return numericalReject(
+          PONumericalSafetyReason::JacobianNonfinite,
+          std::numeric_limits<double>::quiet_NaN(),
+          options.numerical_safety.maximum_abs_jacobian,
+          "linearization Jacobian failed");
     }
 
     Eigen::Matrix<double, 2, 18> H_camera_normalized;
@@ -243,7 +376,22 @@ bool PoseOnlyFeatureBuilder::build(
         H_camera_j,
         H_camera_target;
 
-    Eigen::Vector2d residual_pixel;
+    const PONumericalSafetyResult normalized_jacobian_safety =
+        PoseOnlyNumericalSafety::checkJacobian(
+            H_camera_normalized,
+            options.numerical_safety);
+
+    if (!normalized_jacobian_safety.valid) {
+      return numericalReject(
+          normalized_jacobian_safety.reason,
+          normalized_jacobian_safety.observed,
+          normalized_jacobian_safety.limit,
+          "normalized Jacobian exceeds numerical safety limit");
+    }
+
+    Eigen::Vector2d residual_pixel =
+        Eigen::Vector2d::Constant(
+            std::numeric_limits<double>::quiet_NaN());
     Eigen::MatrixXd H_camera_pixel_dynamic;
 
     if (!PoseOnlyPixelModel::evaluate(
@@ -253,9 +401,55 @@ bool PoseOnlyFeatureBuilder::build(
             H_camera_normalized,
             residual_pixel,
             H_camera_pixel_dynamic)) {
-      output.reason =
-          "pixel-domain conversion failed";
-      return false;
+      const PONumericalSafetyResult residual_safety =
+          PoseOnlyNumericalSafety::checkResidual(
+              residual_pixel,
+              options.numerical_safety);
+
+      const PONumericalSafetyResult jacobian_safety =
+          PoseOnlyNumericalSafety::checkJacobian(
+              H_camera_pixel_dynamic,
+              options.numerical_safety);
+
+      if (!residual_safety.valid) {
+        return numericalReject(
+            residual_safety.reason,
+            residual_safety.observed,
+            residual_safety.limit,
+            "pixel residual failed numerical safety");
+      }
+
+      return numericalReject(
+          jacobian_safety.reason,
+          jacobian_safety.observed,
+          jacobian_safety.limit,
+          "pixel Jacobian failed numerical safety");
+    }
+
+    const PONumericalSafetyResult residual_safety =
+        PoseOnlyNumericalSafety::checkResidual(
+            residual_pixel,
+            options.numerical_safety);
+
+    if (!residual_safety.valid) {
+      return numericalReject(
+          residual_safety.reason,
+          residual_safety.observed,
+          residual_safety.limit,
+          "pixel residual exceeds numerical safety limit");
+    }
+
+    const PONumericalSafetyResult pixel_jacobian_safety =
+        PoseOnlyNumericalSafety::checkJacobian(
+            H_camera_pixel_dynamic,
+            options.numerical_safety);
+
+    if (!pixel_jacobian_safety.valid) {
+      return numericalReject(
+          pixel_jacobian_safety.reason,
+          pixel_jacobian_safety.observed,
+          pixel_jacobian_safety.limit,
+          "pixel Jacobian exceeds numerical safety limit");
     }
 
     if (H_camera_pixel_dynamic.rows() != 2 ||
@@ -287,9 +481,30 @@ bool PoseOnlyFeatureBuilder::build(
             output.observations.at(target).imu_linearization,
             output.observations.at(target).extrinsics_current,
             H_clone_target)) {
-      output.reason =
-          "camera-to-clone Jacobian mapping failed";
-      return false;
+      return numericalReject(
+          PONumericalSafetyReason::JacobianNonfinite,
+          std::numeric_limits<double>::quiet_NaN(),
+          options.numerical_safety.maximum_abs_jacobian,
+          "camera-to-clone Jacobian mapping failed");
+    }
+
+    Eigen::Matrix<double, 2, 18> H_clone_combined;
+    H_clone_combined <<
+        H_clone_i,
+        H_clone_j,
+        H_clone_target;
+
+    const PONumericalSafetyResult clone_jacobian_safety =
+        PoseOnlyNumericalSafety::checkJacobian(
+            H_clone_combined,
+            options.numerical_safety);
+
+    if (!clone_jacobian_safety.valid) {
+      return numericalReject(
+          clone_jacobian_safety.reason,
+          clone_jacobian_safety.observed,
+          clone_jacobian_safety.limit,
+          "clone Jacobian exceeds numerical safety limit");
     }
 
     const Eigen::Index row =
@@ -323,6 +538,32 @@ bool PoseOnlyFeatureBuilder::build(
 
     output.target_observation_indices.push_back(target);
     ++target_row;
+  }
+
+  const PONumericalSafetyResult final_residual_safety =
+      PoseOnlyNumericalSafety::checkResidual(
+          output.residual,
+          options.numerical_safety);
+
+  if (!final_residual_safety.valid) {
+    return numericalReject(
+        final_residual_safety.reason,
+        final_residual_safety.observed,
+        final_residual_safety.limit,
+        "final residual exceeds numerical safety limit");
+  }
+
+  const PONumericalSafetyResult final_jacobian_safety =
+      PoseOnlyNumericalSafety::checkJacobian(
+          output.H_clones,
+          options.numerical_safety);
+
+  if (!final_jacobian_safety.valid) {
+    return numericalReject(
+        final_jacobian_safety.reason,
+        final_jacobian_safety.observed,
+        final_jacobian_safety.limit,
+        "final Jacobian exceeds numerical safety limit");
   }
 
   if (target_row != target_count ||

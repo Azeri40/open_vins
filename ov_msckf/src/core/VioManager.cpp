@@ -526,8 +526,21 @@ void VioManager::do_feature_propagate_update(const ov_core::CameraData &message)
   // NOTE: this should only really be used if you want to track a lot of features, or have limited computational resources
   if ((int)featsup_MSCKF.size() > state->_options.max_msckf_in_update)
     featsup_MSCKF.erase(featsup_MSCKF.begin(), featsup_MSCKF.end() - state->_options.max_msckf_in_update);
+  const std::size_t msckf_features_supplied =
+      featsup_MSCKF.size();
+  bool pose_only_update_applied = false;
+
   if (params.use_pose_only) {
-    updaterPOMSCKF->update(state, featsup_MSCKF);
+    pose_only_update_applied =
+        updaterPOMSCKF->update(
+            state,
+            featsup_MSCKF);
+
+    PRINT_ALL(
+        "[PO-ROUTING]: supplied=%d remaining=%d ekf=%d\n",
+        static_cast<int>(msckf_features_supplied),
+        static_cast<int>(featsup_MSCKF.size()),
+        static_cast<int>(pose_only_update_applied));
   } else {
     updaterMSCKF->update(state, featsup_MSCKF);
   }

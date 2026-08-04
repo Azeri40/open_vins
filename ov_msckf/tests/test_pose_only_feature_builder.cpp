@@ -16,6 +16,7 @@
 using ov_msckf::POCameraExtrinsics;
 using ov_msckf::POFeatureObservation;
 using ov_msckf::POImuPose;
+using ov_msckf::PONumericalSafetyReason;
 using ov_msckf::PoseOnlyFeatureBuilder;
 using ov_msckf::PoseOnlyFeatureBuilderOptions;
 using ov_msckf::PoseOnlyFeatureMeasurement;
@@ -252,6 +253,42 @@ void testStereoSameTimestampAccumulation() {
       << "PASS stereo identity and same-clone accumulation\n";
 }
 
+void testNumericalSafetyRejection() {
+  auto observations = makeMonocularTrack(4);
+
+  PoseOnlyFeatureBuilderOptions options;
+  options.base_pair_override = {0, 1};
+  options.numerical_safety.maximum_residual_rms = 0.01;
+
+  // Preserve finite inputs but force a residual above the deliberately
+  // tiny test-only safety cap.
+  observations.back().measured_pixel.x() += 10.0;
+
+  PoseOnlyFeatureMeasurement measurement;
+
+  require(
+      !PoseOnlyFeatureBuilder::build(
+          observations,
+          options,
+          measurement),
+      "oversized finite residual should be rejected");
+
+  require(
+      measurement.numerical_safety_reason ==
+          PONumericalSafetyReason::ResidualMagnitude,
+      "residual safety reason was not propagated");
+
+  require(
+      std::isfinite(
+          measurement.numerical_safety_observed) &&
+      measurement.numerical_safety_observed >
+          measurement.numerical_safety_limit,
+      "residual safety diagnostics are inconsistent");
+
+  std::cout
+      << "PASS numerical residual safety rejection\n";
+}
+
 void testDegenerateRejection() {
   PoseOnlyFeatureMeasurement measurement;
   PoseOnlyFeatureBuilderOptions options;
@@ -297,6 +334,7 @@ int main() {
     testRowCounts();
     testBaseRowsOmitted();
     testStereoSameTimestampAccumulation();
+    testNumericalSafetyRejection();
     testDegenerateRejection();
 
     std::cout

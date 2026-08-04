@@ -426,6 +426,57 @@ void testChiSquareRejectionCausesNoUpdate() {
       << "PASS chi-square rejection and no-update behavior\n";
 }
 
+void testNumericalSafetyRejection() {
+  Fixture fixture;
+
+  auto feature =
+      fixture.makeFeature(
+          20,
+          Eigen::Vector3d(0.40, 0.15, 5.0),
+          Eigen::Vector2d(0.30, -0.20));
+
+  std::vector<std::shared_ptr<ov_core::Feature>>
+      features{feature};
+
+  PoseOnlyFeatureBuilderOptions options =
+      builderOptions();
+  options.numerical_safety.maximum_residual_rms = 0.01;
+
+  UpdaterOptions updater_options;
+  updater_options.sigma_pix = 1.0;
+  updater_options.chi2_multipler = 1000.0;
+
+  UpdaterPOMSCKF updater(
+      updater_options,
+      options);
+
+  require(
+      !updater.update(
+          fixture.state,
+          features),
+      "numerical-safety rejected feature applied an update");
+
+  const auto &stats = updater.lastStats();
+
+  require(
+      stats.features_numerical_rejected == 1 &&
+      stats.numerical_residual_rejected == 1,
+      "numerical residual rejection was not counted");
+
+  require(
+      stats.features_build_rejected == 0 &&
+      stats.features_chi2_rejected == 0 &&
+      stats.features_accepted == 0,
+      "numerical rejection was misclassified");
+
+  require(
+      feature->to_delete,
+      "numerically rejected feature was not marked for deletion");
+
+  std::cout
+      << "PASS numerical-safety rejection before chi-square\n";
+}
+
 void testBridgeBuildRejection() {
   Fixture fixture;
 
@@ -596,6 +647,7 @@ int main() {
   try {
     testAcceptedFeatureUpdatesState();
     testChiSquareRejectionCausesNoUpdate();
+    testNumericalSafetyRejection();
     testBridgeBuildRejection();
     testMeasurementCompression();
     testTooShortTrackRejected();

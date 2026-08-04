@@ -40,6 +40,38 @@ bool finitePositive(double value) {
 }
 
 // PO_QUALITY_DIAGNOSTICS_V1
+void countNumericalReason(
+    PONumericalSafetyReason reason,
+    UpdaterPOMSCKFStats &stats) {
+  ++stats.features_numerical_rejected;
+
+  switch (reason) {
+    case PONumericalSafetyReason::BaseDepthMagnitude:
+      ++stats.numerical_base_depth_rejected;
+      break;
+
+    case PONumericalSafetyReason::TargetPointNonfinite:
+    case PONumericalSafetyReason::TargetDepthBelowThreshold:
+    case PONumericalSafetyReason::NormalizedPredictionNonfinite:
+    case PONumericalSafetyReason::NormalizedPredictionMagnitude:
+      ++stats.numerical_target_projection_rejected;
+      break;
+
+    case PONumericalSafetyReason::ResidualNonfinite:
+    case PONumericalSafetyReason::ResidualMagnitude:
+      ++stats.numerical_residual_rejected;
+      break;
+
+    case PONumericalSafetyReason::JacobianNonfinite:
+    case PONumericalSafetyReason::JacobianMagnitude:
+      ++stats.numerical_jacobian_rejected;
+      break;
+
+    case PONumericalSafetyReason::None:
+      break;
+  }
+}
+
 std::string qualityToken(std::string value) {
   for (char &character : value) {
     const unsigned char byte =
@@ -100,6 +132,8 @@ bool UpdaterPOMSCKF::update(
     PRINT_ALL(
         "[PO-MSCKF]: stage=%s input=%d remaining=%d clean=%d "
         "too_short=%d build_reject=%d numerical_reject=%d "
+        "num_base_depth=%d num_target_projection=%d "
+        "num_residual=%d num_jacobian=%d "
         "chi2_reject=%d accepted=%d rows=%d->%d cols=%d ekf=%d\n",
         stage,
         static_cast<int>(_last_stats.features_input),
@@ -108,6 +142,10 @@ bool UpdaterPOMSCKF::update(
         static_cast<int>(_last_stats.features_too_short),
         static_cast<int>(_last_stats.features_build_rejected),
         static_cast<int>(_last_stats.features_numerical_rejected),
+        static_cast<int>(_last_stats.numerical_base_depth_rejected),
+        static_cast<int>(_last_stats.numerical_target_projection_rejected),
+        static_cast<int>(_last_stats.numerical_residual_rejected),
+        static_cast<int>(_last_stats.numerical_jacobian_rejected),
         static_cast<int>(_last_stats.features_chi2_rejected),
         static_cast<int>(_last_stats.features_accepted),
         static_cast<int>(_last_stats.raw_residual_rows),
@@ -222,15 +260,39 @@ bool UpdaterPOMSCKF::update(
             bridge_result)) {
       const std::string reason =
           qualityToken(bridge_result.reason);
-      PRINT_ALL(
-          "[PO-QUALITY]: feature=%llu decision=build_reject "
-          "observations=%d reason=%s\n",
-          static_cast<unsigned long long>(feature->featid),
-          static_cast<int>(countMeasurements(*feature)),
-          reason.c_str());
+
+      const auto numerical_reason =
+          bridge_result.measurement.numerical_safety_reason;
+
+      if (numerical_reason !=
+          PONumericalSafetyReason::None) {
+        PRINT_ALL(
+            "[PO-QUALITY]: feature=%llu decision=numerical_reject "
+            "observations=%d numerical_reason=%s "
+            "observed=%.9e limit=%.9e reason=%s\n",
+            static_cast<unsigned long long>(feature->featid),
+            static_cast<int>(countMeasurements(*feature)),
+            poNumericalSafetyReasonToken(numerical_reason),
+            bridge_result.measurement.numerical_safety_observed,
+            bridge_result.measurement.numerical_safety_limit,
+            reason.c_str());
+
+        countNumericalReason(
+            numerical_reason,
+            _last_stats);
+      } else {
+        PRINT_ALL(
+            "[PO-QUALITY]: feature=%llu decision=build_reject "
+            "observations=%d reason=%s\n",
+            static_cast<unsigned long long>(feature->featid),
+            static_cast<int>(countMeasurements(*feature)),
+            reason.c_str());
+
+        ++_last_stats.features_build_rejected;
+      }
+
       feature->to_delete = true;
       feature_it = feature_vec.erase(feature_it);
-      ++_last_stats.features_build_rejected;
       continue;
     }
 
