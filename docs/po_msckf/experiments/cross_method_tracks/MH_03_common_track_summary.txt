@@ -1,0 +1,29 @@
+MSCKF rows: 25694
+PO rows: 25690
+Exact common (feature, signature) tracks: 25689
+MSCKF exact-match coverage: 99.98%
+PO exact-match coverage: 100.00%
+
+CONVENTIONAL DECISION x PO DECISION
+-----------------------------------
+        MSCKF \ PO |     accepted |  chi2_reject | numerical_reject |    too_short |    row_total
+-------------------+--------------+--------------+------------------+--------------+-------------
+          accepted |        13074 |         1388 |                0 |          150 |        14612
+       chi2_reject |           15 |         1917 |                0 |           25 |         1957
+   refinement_fail |          369 |          138 |                1 |           70 |          578
+         too_short |            0 |            0 |                0 |         1267 |         1267
+triangulation_fail |         6108 |          507 |                5 |          655 |         7275
+-------------------+--------------+--------------+------------------+--------------+-------------
+      column_total |        19566 |         3950 |                6 |         2167 |        25689
+
+KEY INTERSECTIONS
+-----------------
+triangulation_fail -> accepted: 6108
+triangulation_fail -> chi2_reject: 507
+triangulation_fail -> numerical_reject: 5
+refinement_fail -> accepted: 369
+refinement_fail -> chi2_reject: 138
+chi2_reject -> chi2_reject: 1917
+accepted -> accepted: 13074
+accepted -> chi2_reject: 1388
+accepted -> numerical_reject: 0
