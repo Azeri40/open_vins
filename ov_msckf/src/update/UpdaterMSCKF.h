@@ -23,6 +23,7 @@
 #define OV_MSCKF_UPDATER_MSCKF_H
 
 #include <Eigen/Eigen>
+#include <cstddef>
 #include <memory>
 
 #include "feat/FeatureInitializerOptions.h"
@@ -76,6 +77,9 @@ protected:
 
   /// Chi squared 95th percentile table (lookup would be size of residual)
   std::map<int, double> chi_squared_table;
+
+  /// Monotonic identifier used only by diagnostic log records.
+  std::size_t diagnostic_update_counter = 0;
 };
 
 } // namespace ov_msckf
