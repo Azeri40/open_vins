@@ -83,6 +83,7 @@ private:
   PoseOnlyFeatureBuilderOptions _builder_options;
   std::map<int, double> _chi_squared_table;
   UpdaterPOMSCKFStats _last_stats;
+  std::size_t _diagnostic_update_counter = 0;
 };
 
 } // namespace ov_msckf

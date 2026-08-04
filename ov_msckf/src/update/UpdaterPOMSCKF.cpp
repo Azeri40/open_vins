@@ -18,9 +18,13 @@
 #include <cassert>
 #include <cctype>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
 #include <limits>
 #include <string>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 namespace ov_msckf {
 namespace {
@@ -33,6 +37,104 @@ std::size_t countMeasurements(
     count += entry.second.size();
   }
   return count;
+}
+
+std::size_t countMeasurementCameras(
+    const ov_core::Feature &feature) {
+
+  std::size_t count = 0;
+  for (const auto &entry : feature.timestamps) {
+    if (!entry.second.empty()) {
+      ++count;
+    }
+  }
+  return count;
+}
+
+double firstMeasurementTimestamp(
+    const ov_core::Feature &feature) {
+
+  double value =
+      std::numeric_limits<double>::infinity();
+
+  for (const auto &entry : feature.timestamps) {
+    for (double timestamp : entry.second) {
+      value = std::min(value, timestamp);
+    }
+  }
+
+  return std::isfinite(value)
+      ? value
+      : std::numeric_limits<double>::quiet_NaN();
+}
+
+double lastMeasurementTimestamp(
+    const ov_core::Feature &feature) {
+
+  double value =
+      -std::numeric_limits<double>::infinity();
+
+  for (const auto &entry : feature.timestamps) {
+    for (double timestamp : entry.second) {
+      value = std::max(value, timestamp);
+    }
+  }
+
+  return std::isfinite(value)
+      ? value
+      : std::numeric_limits<double>::quiet_NaN();
+}
+
+std::uint64_t featureObservationSignature(
+    const ov_core::Feature &feature) {
+
+  std::vector<std::pair<std::size_t, double>>
+      observations;
+
+  for (const auto &entry : feature.timestamps) {
+    for (double timestamp : entry.second) {
+      observations.emplace_back(
+          entry.first,
+          timestamp);
+    }
+  }
+
+  std::sort(
+      observations.begin(),
+      observations.end(),
+      [](const auto &lhs, const auto &rhs) {
+        if (lhs.first != rhs.first) {
+          return lhs.first < rhs.first;
+        }
+        return lhs.second < rhs.second;
+      });
+
+  std::uint64_t hash = 1469598103934665603ULL;
+  const std::uint64_t prime = 1099511628211ULL;
+
+  for (const auto &observation : observations) {
+    const std::uint64_t camera =
+        static_cast<std::uint64_t>(
+            observation.first);
+
+    std::uint64_t timestamp_bits = 0;
+    static_assert(
+        sizeof(timestamp_bits) ==
+            sizeof(observation.second),
+        "double and uint64_t size mismatch");
+
+    std::memcpy(
+        &timestamp_bits,
+        &observation.second,
+        sizeof(timestamp_bits));
+
+    hash ^= camera;
+    hash *= prime;
+    hash ^= timestamp_bits;
+    hash *= prime;
+  }
+
+  return hash;
 }
 
 bool finitePositive(double value) {
@@ -170,6 +272,12 @@ bool UpdaterPOMSCKF::update(
     return false;
   }
 
+  // PO_OBSERVATION_SIGNATURE_V1
+  const std::size_t diagnostic_update_id =
+      ++_diagnostic_update_counter;
+  const double diagnostic_timestamp =
+      state->_timestamp;
+
   // Keep only measurements that correspond to active clone times.
   std::vector<double> clone_times;
   clone_times.reserve(state->_clones_IMU.size());
@@ -193,6 +301,25 @@ bool UpdaterPOMSCKF::update(
     // Two observations define the base pair; at least one additional
     // target observation is required to produce a residual.
     if (countMeasurements(*feature) < 3) {
+      PRINT_ALL(
+          "[PO-QUALITY]: update=%llu timestamp=%.9f "
+          "feature=%llu decision=too_short "
+          "observations=%d cameras=%d "
+          "first_ts=%.9f last_ts=%.9f signature=%llu "
+          "reason=fewer_than_three_measurements\n",
+          static_cast<unsigned long long>(
+              diagnostic_update_id),
+          diagnostic_timestamp,
+          static_cast<unsigned long long>(
+              feature->featid),
+          static_cast<int>(countMeasurements(*feature)),
+          static_cast<int>(
+              countMeasurementCameras(*feature)),
+          firstMeasurementTimestamp(*feature),
+          lastMeasurementTimestamp(*feature),
+          static_cast<unsigned long long>(
+              featureObservationSignature(*feature)));
+
       feature->to_delete = true;
       clean_it = feature_vec.erase(clean_it);
       ++_last_stats.features_too_short;
@@ -267,11 +394,23 @@ bool UpdaterPOMSCKF::update(
       if (numerical_reason !=
           PONumericalSafetyReason::None) {
         PRINT_ALL(
-            "[PO-QUALITY]: feature=%llu decision=numerical_reject "
-            "observations=%d numerical_reason=%s "
-            "observed=%.9e limit=%.9e reason=%s\n",
+            "[PO-QUALITY]: update=%llu timestamp=%.9f "
+            "feature=%llu decision=numerical_reject "
+            "observations=%d cameras=%d "
+            "first_ts=%.9f last_ts=%.9f signature=%llu "
+            "numerical_reason=%s observed=%.9e limit=%.9e "
+            "reason=%s\n",
+            static_cast<unsigned long long>(
+                diagnostic_update_id),
+            diagnostic_timestamp,
             static_cast<unsigned long long>(feature->featid),
             static_cast<int>(countMeasurements(*feature)),
+            static_cast<int>(
+                countMeasurementCameras(*feature)),
+            firstMeasurementTimestamp(*feature),
+            lastMeasurementTimestamp(*feature),
+            static_cast<unsigned long long>(
+                featureObservationSignature(*feature)),
             poNumericalSafetyReasonToken(numerical_reason),
             bridge_result.measurement.numerical_safety_observed,
             bridge_result.measurement.numerical_safety_limit,
@@ -282,10 +421,22 @@ bool UpdaterPOMSCKF::update(
             _last_stats);
       } else {
         PRINT_ALL(
-            "[PO-QUALITY]: feature=%llu decision=build_reject "
-            "observations=%d reason=%s\n",
+            "[PO-QUALITY]: update=%llu timestamp=%.9f "
+            "feature=%llu decision=build_reject "
+            "observations=%d cameras=%d "
+            "first_ts=%.9f last_ts=%.9f signature=%llu "
+            "reason=%s\n",
+            static_cast<unsigned long long>(
+                diagnostic_update_id),
+            diagnostic_timestamp,
             static_cast<unsigned long long>(feature->featid),
             static_cast<int>(countMeasurements(*feature)),
+            static_cast<int>(
+                countMeasurementCameras(*feature)),
+            firstMeasurementTimestamp(*feature),
+            lastMeasurementTimestamp(*feature),
+            static_cast<unsigned long long>(
+                featureObservationSignature(*feature)),
             reason.c_str());
 
         ++_last_stats.features_build_rejected;
@@ -358,8 +509,11 @@ bool UpdaterPOMSCKF::update(
               : std::string(reason_text));
 
       PRINT_ALL(
-          "[PO-QUALITY]: feature=%llu decision=%s "
-          "observations=%d targets=%d "
+          "[PO-QUALITY]: update=%llu timestamp=%.9f "
+          "feature=%llu decision=%s "
+          "observations=%d cameras=%d "
+          "first_ts=%.9f last_ts=%.9f signature=%llu "
+          "targets=%d "
           "base_i=%d base_j=%d "
           "base_i_time=%.9f base_j_time=%.9f "
           "base_i_cam=%llu base_j_cam=%llu "
@@ -367,9 +521,18 @@ bool UpdaterPOMSCKF::update(
           "residual_rms=%.9e chi2=%.9e dof=%d "
           "chi2_per_dof=%.9e threshold=%.9e "
           "gate_limit=%.9e reason=%s\n",
+          static_cast<unsigned long long>(
+              diagnostic_update_id),
+          diagnostic_timestamp,
           static_cast<unsigned long long>(feature->featid),
           decision,
-          static_cast<int>(measurement.observations.size()),
+          static_cast<int>(countMeasurements(*feature)),
+          static_cast<int>(
+              countMeasurementCameras(*feature)),
+          firstMeasurementTimestamp(*feature),
+          lastMeasurementTimestamp(*feature),
+          static_cast<unsigned long long>(
+              featureObservationSignature(*feature)),
           static_cast<int>(
               measurement.target_observation_indices.size()),
           base_i,

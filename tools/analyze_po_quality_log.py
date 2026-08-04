@@ -12,9 +12,29 @@ from pathlib import Path
 from typing import Iterable
 
 TOKEN = re.compile(r"([A-Za-z0-9_]+)=([^\s]+)")
-NUMERIC_FIELDS = {
+INTEGER_FIELDS = {
+    "update",
     "feature",
     "observations",
+    "cameras",
+    "signature",
+    "targets",
+    "base_i",
+    "base_j",
+    "base_i_cam",
+    "base_j_cam",
+    "dof",
+}
+
+NUMERIC_FIELDS = {
+    "update",
+    "timestamp",
+    "feature",
+    "observations",
+    "cameras",
+    "first_ts",
+    "last_ts",
+    "signature",
     "targets",
     "base_i",
     "base_j",
@@ -114,7 +134,15 @@ def main() -> int:
             continue
         row: dict = {"line": line_number}
         for key, value in TOKEN.findall(line):
-            row[key] = parse_number(value) if key in NUMERIC_FIELDS else value
+            if key in INTEGER_FIELDS:
+                try:
+                    row[key] = int(value)
+                except ValueError:
+                    row[key] = value
+            elif key in NUMERIC_FIELDS:
+                row[key] = parse_number(value)
+            else:
+                row[key] = value
         if "decision" in row:
             rows.append(row)
 
