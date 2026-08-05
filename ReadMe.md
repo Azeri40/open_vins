@@ -1,3 +1,10 @@
+> **This is a fork.** It adds a pose-only (PO-MSCKF) visual update to
+> OpenVINS, following PO-KF (Wang et al., IEEE IoT-J 2025).
+> **See [`README_PO_MSCKF.md`](README_PO_MSCKF.md) for the implementation,
+> results and technical report.** Everything below is upstream documentation.
+
+---
+
 # OpenVINS
 
 [![ROS 1 Workflow](https://github.com/rpng/open_vins/actions/workflows/build_ros1.yml/badge.svg)](https://github.com/rpng/open_vins/actions/workflows/build_ros1.yml)
