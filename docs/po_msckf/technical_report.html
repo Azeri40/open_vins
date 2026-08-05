@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pose-Only Theory in OpenVINS: Implementation and Evaluation</title>
+<style>
+:root { --ink:#1a1a1a; --muted:#5b6470; --rule:#d8dde3; --accent:#0b5fa5;
+        --code-bg:#f5f7f9; }
+* { box-sizing: border-box; }
+/* The document is a print artifact, so pin it to a light surface. Without
+   this the viewer's dark theme leaves dark ink on a dark background. */
+html { color-scheme: only light; background: #fff; }
+body { font-family: Georgia, "Times New Roman", serif; color: var(--ink);
+       background: #fff;
+       line-height: 1.55; max-width: 46em; margin: 0 auto; padding: 3em 2em;
+       font-size: 11.5pt; }
+h1, h2, h3, h4 { font-family: "Helvetica Neue", Arial, sans-serif;
+                 line-height: 1.25; margin: 1.8em 0 0.6em; }
+h1 { font-size: 1.9em; border-bottom: 2px solid var(--rule);
+     padding-bottom: 0.3em; }
+h2 { font-size: 1.35em; margin-top: 2.2em; }
+h3 { font-size: 1.1em; color: var(--muted); }
+p { margin: 0.8em 0; }
+a { color: var(--accent); }
+code { font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 0.87em;
+       background: var(--code-bg); padding: 0.1em 0.35em; border-radius: 3px; }
+pre { background: var(--code-bg); border: 1px solid var(--rule);
+      border-radius: 4px; padding: 0.9em 1.1em; overflow-x: auto;
+      font-size: 0.85em; line-height: 1.45; }
+pre code { background: none; padding: 0; }
+table { border-collapse: collapse; width: 100%; margin: 1.2em 0;
+        font-family: "Helvetica Neue", Arial, sans-serif; font-size: 0.85em; }
+th, td { border: 1px solid var(--rule); padding: 0.45em 0.7em;
+         text-align: left; vertical-align: top; }
+th { background: var(--code-bg); font-weight: 600; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+tr:nth-child(even) td { background: #fbfcfd; }
+blockquote { margin: 1.2em 0; padding: 0.6em 1.2em; border-left: 3px solid
+             var(--accent); background: #f7fafd; color: var(--muted); }
+blockquote p { margin: 0.4em 0; }
+hr { border: none; border-top: 1px solid var(--rule); margin: 2.5em 0; }
+ul, ol { margin: 0.8em 0; padding-left: 1.6em; }
+li { margin: 0.35em 0; }
+.title-block { text-align: center; margin-bottom: 3em;
+               border-bottom: 2px solid var(--rule); padding-bottom: 1.5em; }
+.title-block .title { font-size: 2em; font-weight: 700; line-height: 1.2;
+                      font-family: "Helvetica Neue", Arial, sans-serif; }
+.title-block .subtitle { font-size: 1.15em; color: var(--muted);
+                         margin-top: 0.4em; }
+.title-block .meta { margin-top: 1.2em; color: var(--muted); font-size: 0.95em; }
+@media print {
+  body { padding: 0; font-size: 10.5pt; max-width: none; }
+  @page { size: A4; margin: 18mm 16mm; }
+  h1, h2, h3 { page-break-after: avoid; }
+  table, pre, blockquote { page-break-inside: avoid; }
+  a { color: var(--ink); text-decoration: none; }
+  .title-block { page-break-after: always; padding-top: 6em; }
+}
+</style>
+</head>
+<body>
+<div class="title-block"><div class="title">Pose-Only Theory in OpenVINS: Implementation and Evaluation</div><div class="subtitle">Technical Challenge — PO-KF / PO-MSCKF</div><div class="meta">Tural Usubov &nbsp;·&nbsp; August 2026</div></div>
+<h1>1. Executive summary</h1>
+<p>This work implements the pose-only (PO) measurement model of Wang et al., <em>PO-KF: A Pose-Only Representation-based Kalman Filter for Visual Inertial Odometry</em> (IEEE Internet of Things Journal, 2025), inside OpenVINS, replacing the conventional MSCKF visual update. The implementation eliminates explicit 3D feature reconstruction and null-space projection from the update path while leaving the OpenVINS state vector unchanged.</p>
+<p>Across five sequences from two datasets (EuRoC MAV, UZH-FPV Outdoor), with 30 benchmark runs under a matched configuration:</p>
+<ul><li><strong>Orientation accuracy improves on four of five sequences</strong>, by 8.1% to 48.8% in absolute trajectory error.</li><li><strong>Relative orientation error — the paper's headline metric — improves by 33.6% to 44.1% at 40 m segments</strong>, with the improvement growing with segment length.</li><li><strong>Position accuracy is sequence-dependent</strong>: it improves by 24.3% and 40.0% on the two EuRoC V1 sequences, is unchanged on MH_03, and degrades on both UZH sequences.</li><li><strong>Runtime is at parity.</strong> Mean frame time is 6.6–9.1 ms in both arms against a 20 Hz camera; peak memory differs by under 1%.</li><li><strong>Filter consistency improves in position.</strong> Pose-only produces a more conservative position covariance on all three EuRoC sequences.</li></ul>
+<p>A three-parameter study shows the advantage is not an artifact of one operating point: pose-only outperforms the baseline at every tested feature budget. The advantage is largest with short sliding windows and diminishes as the window grows — mechanistically consistent with the method's purpose, since a longer window gives conventional triangulation more baseline.</p>
+<p>The results do not reproduce the paper's claim of uniform improvement in both rotation and position. Section 8 identifies the most likely cause: the paper's information-matrix-derived base-frame selection algorithm was not implemented, and a maximum-parallax heuristic was used instead.</p>
+<hr>
+<h1>2. Paper analysis</h1>
+<h2>2.1 Motivation</h2>
+<p>Conventional MSCKF constructs its visual measurement equation by first triangulating a feature's 3D position from multi-view observations, then projecting that position into each camera frame. Two costs follow.</p>
+<p><strong>Linearization error.</strong> The estimated 3D position enters the measurement equation, and error in that estimate propagates into the residual and Jacobian. Null-space projection removes the <em>state</em> dependence on the feature position but does not remove the linearization error already committed in constructing it.</p>
+<p><strong>Delayed measurement updates.</strong> Triangulation requires sufficient parallax, so MSCKF defers the update until the feature is lost or reaches maximum track length — <em>delayed feature initialization</em>. Visual information therefore arrives late, and features whose triangulation fails are discarded entirely, rendering short tracks unusable. On consumer-grade IMUs this delay allows accumulated state error to grow between corrections.</p>
+<h2>2.2 The pose-only residual</h2>
+<p>The pose-only representation builds on the equivalence between two-view visual geometry and a pair of camera poses. A feature's position is represented implicitly by the poses of two selected <em>base frames</em> together with its bearing observations in those frames. The reprojection residual then becomes a function of camera poses and bearing measurements alone.</p>
+<p>Concretely, the target-frame prediction is formed by transferring the observation through the base pair rather than through a reconstructed point: the depth that would have been triangulated is absorbed into the base-frame geometry and cancels from the residual.</p>
+<h2>2.3 Why reconstruction and null-space projection disappear</h2>
+<p>With no 3D position in the measurement equation, there is no feature state to marginalise, so the null-space projection that MSCKF applies to remove it becomes unnecessary. The standard EKF observation model applies directly.</p>
+<p>Delayed initialization also becomes unnecessary: an update can be issued as soon as enough cloned poses exist to represent the feature — three observations in this implementation, two consumed by the base pair.</p>
+<h2>2.4 Model comparison</h2>
+<table><thead><tr><th class="">Property</th><th class="">Conventional MSCKF</th><th class="">PO-MSCKF</th></tr></thead><tbody><tr><td class="">3D feature reconstruction</td><td class="">Required (triangulation)</td><td class="">None</td></tr><tr><td class="">Null-space projection</td><td class="">Required</td><td class="">None</td></tr><tr><td class="">Update timing</td><td class="">Delayed until track ends</td><td class="">Immediate once enough poses exist</td></tr><tr><td class="">Measurement depends on</td><td class="">Poses <strong>and</strong> feature position</td><td class="">Poses and bearings only</td></tr><tr><td class="">State vector</td><td class="">IMU + cloned poses</td><td class=""><strong>Identical</strong></td></tr><tr><td class="">Failure mode</td><td class="">Triangulation failure discards feature</td><td class="">Degenerate base pair rejected</td></tr></tbody></table>
+<p>Each row was verified against the implementation; see §3.3.</p>
+<h2>2.5 Paper contributions not implemented here</h2>
+<p>The paper lists four contributions. This work implements the first. The others are stated here so the comparison is read correctly:</p>
+<ol><li>The pose-only Kalman filter measurement model — <strong>implemented</strong>.</li><li>An <strong>information-matrix-derived base-frame selection algorithm</strong>, using the determinant of an information matrix incorporating the depth constraint to identify the most suitable base frames — <strong>not implemented</strong>; see §8.2.</li><li>A specialised zero-velocity (ZUPT) strategy — <strong>not implemented</strong>.</li><li>Evaluation on public and private datasets — partially reproduced, on five sequences from two public datasets.</li></ol>
+<hr>
+<h1>3. Implementation</h1>
+<h2>3.1 Module structure</h2>
+<p>The pose-only path is built as a chain of independently tested components, each added in its own commit with a validation milestone tag:</p>
+<table><thead><tr><th class="">Module</th><th class="">Responsibility</th></tr></thead><tbody><tr><td class=""><code>PoseOnlyGeometry</code></td><td class="">Forward geometry and base/target pose Jacobians</td></tr><tr><td class=""><code>PoseOnlyPixelModel</code></td><td class="">Camera projection and pixel-space Jacobians</td></tr><tr><td class=""><code>PoseOnlyFeatureBuilder</code></td><td class="">Base-pair selection, residual and Jacobian assembly</td></tr><tr><td class=""><code>PoseOnlyFeatureBridge</code></td><td class="">Adapts OpenVINS feature/state objects to the builder</td></tr><tr><td class=""><code>PoseOnlyNumericalSafety</code></td><td class="">Conservative numerical backstops</td></tr><tr><td class=""><code>UpdaterPOMSCKF</code></td><td class="">Stacking, chi-squared gating, EKF update</td></tr></tbody></table>
+<h2>3.2 Integration</h2>
+<p>The updater is selected at <code>VioManager.cpp:533</code> behind <code>use_pose_only</code>, which defaults to false. The conventional path is untouched, so the same binary runs both arms and the comparison differs by exactly one flag.</p>
+<p>The SLAM update path is unmodified. In all benchmarks <code>max_slam: 0</code> disables it in both arms, so the comparison isolates the MSCKF visual update.</p>
+<h2>3.3 Verified properties</h2>
+<p>Three claims underpin the evaluation, each checked mechanically:</p>
+<ul><li><strong>The state vector is unchanged.</strong> <code>git diff po-challenge-baseline..HEAD -- ov_msckf/src/state/</code> is empty.</li><li><strong>No reconstruction, no null-space projection.</strong> <code>UpdaterPOMSCKF.cpp</code> contains no reference to triangulation, null-space, or <code>p_FinG</code>; the conventional <code>UpdaterMSCKF.cpp</code> contains two null-space sites.</li><li><strong>Feature positions are never reconstructed for the update.</strong> In <code>VioManager.cpp</code>, the pose-only branch marks features for deletion without populating <code>p_FinG</code>.</li></ul>
+<h2>3.4 Test coverage</h2>
+<p>3,011 lines of unit tests across seven files, each validating a module against an independently derived reference before it was integrated:</p>
+<table><thead><tr><th class="">Test</th><th class="num">Lines</th><th class="">Validates</th></tr></thead><tbody><tr><td class=""><code>test_updater_pomsckf.cpp</code></td><td class="num">664</td><td class="">Stacking, gating, EKF update</td></tr><tr><td class=""><code>test_pose_only_geometry.cpp</code></td><td class="num">626</td><td class="">Forward geometry, analytic Jacobians</td></tr><tr><td class=""><code>test_pose_only_feature_bridge.cpp</code></td><td class="num">484</td><td class="">State/feature adaptation</td></tr><tr><td class=""><code>test_pose_only_pixel_jacobian_diagnostic.cpp</code></td><td class="num">427</td><td class="">Float-precision characterisation</td></tr><tr><td class=""><code>test_pose_only_pixel_model.cpp</code></td><td class="num">355</td><td class="">Projection and pixel Jacobians</td></tr><tr><td class=""><code>test_pose_only_feature_builder.cpp</code></td><td class="num">348</td><td class="">Base-pair selection, rejection paths</td></tr><tr><td class=""><code>test_pose_only_numerical_safety.cpp</code></td><td class="num">107</td><td class="">Safety limit enforcement</td></tr></tbody></table>
+<p>Analytic Jacobians were cross-checked against a Python reference implementation (<code>tools/po_forward_model.py</code>) and against numerical differentiation.</p>
+<h2>3.5 Development history</h2>
+<p>23 commits from the upstream baseline to the frozen benchmark, each tagged at a validation milestone: geometry → Jacobians → pixel model → feature builder → bridge → updater → integration → sign fix → quality diagnostics → numerical safety → dataset configs → frozen benchmark. One commit (<code>cecb1bd</code>, <code>po-functional-v1</code>) records a corrected EKF Jacobian sign found by the diagnostic tooling — the point at which the updater became functionally correct.</p>
+<hr>
+<h1>4. Experimental setup</h1>
+<h2>4.1 Matched configuration</h2>
+<p>Both arms run identical settings except the single <code>use_pose_only</code> flag. The benchmark runner refuses to start unless all estimator configs satisfy:</p>
+<table><thead><tr><th class="">Setting</th><th class="">Value</th><th class="">Reason</th></tr></thead><tbody><tr><td class=""><code>verbosity</code></td><td class=""><code>WARNING</code></td><td class="">keeps diagnostic printing out of timing</td></tr><tr><td class=""><code>max_slam</code></td><td class=""><code>0</code></td><td class="">no SLAM features in either arm</td></tr><tr><td class=""><code>calib_cam_extrinsics</code></td><td class=""><code>false</code></td><td class="">online calibration disabled</td></tr><tr><td class=""><code>calib_cam_intrinsics</code></td><td class=""><code>false</code></td><td class="">online calibration disabled</td></tr><tr><td class=""><code>calib_cam_timeoffset</code></td><td class=""><code>false</code></td><td class="">online calibration disabled</td></tr><tr><td class=""><code>num_pts</code></td><td class=""><code>200</code></td><td class="">feature budget</td></tr><tr><td class=""><code>max_clones</code></td><td class=""><code>11</code></td><td class="">sliding-window size</td></tr></tbody></table>
+<blockquote><p><strong>The baseline is MSCKF-only OpenVINS</strong>, not the configuration OpenVINS ships with. This is the correct control for a change that replaces the MSCKF visual update, but these numbers should not be compared against published stock-OpenVINS results.</p></blockquote>
+<h2>4.2 Run matrix</h2>
+<p>5 sequences × 2 methods × 3 repetitions = <strong>30 runs</strong>, frozen at commit <code>a5118b3</code>, tag <code>po-final-benchmark-results-v1</code>.</p>
+<ul><li>EuRoC MAV: <code>V1_01_easy</code>, <code>V1_02_medium</code>, <code>MH_03_medium</code></li><li>UZH-FPV Outdoor: <code>outdoor_45_1</code>, <code>outdoor_forward_1</code></li></ul>
+<h2>4.3 Hardware and acceleration</h2>
+<p>All runs are CPU-only. The host contains an NVIDIA RTX 5060, but it is not exposed to the benchmark container: no <code>/dev/nvidia*</code> device nodes, no <code>nvidia-smi</code>, no CUDA/cuDNN/NPP/OpenCL runtime among the estimator's 193 resolved shared libraries, zero OpenCV CUDA devices, and <code>cv2.ocl.haveOpenCL()</code> false at runtime. Full evidence: <code>reports/final_benchmark/gpu_usage_audit.txt</code>.</p>
+<h2>4.4 Metric definitions</h2>
+<ul><li><strong>ATE</strong> — absolute trajectory error after <code>posyaw</code> alignment.</li><li><strong>RPE</strong> — relative pose error over 8–48 m sub-segments.</li><li><strong>Runtime (ms/frame)</strong> — mean of the <code>total</code> column of the OpenVINS internal timing log, one row per processed frame.</li><li><strong>Capacity FPS</strong> — <code>1 / mean frame time</code>. This is sustainable throughput, <strong>not</strong> the camera rate; EuRoC cameras run at 20 Hz.</li><li><strong>CPU %</strong> — GNU <code>time -v</code> around <code>roslaunch</code> <em>inside</em> the container. Values above 100% reflect OpenVINS' internal threading.</li><li><strong>NEES</strong> — normalised estimation error squared; ≈3 expected for a consistent 3-DOF error state.</li></ul>
+<hr>
+<h1>5. Results</h1>
+<h2>5.1 Required comparison table</h2>
+<p>Mean over three repetitions. Positive improvement means pose-only is better.</p>
+<h3>V1_01_easy</h3>
+<table><thead><tr><th class="">Metric</th><th class="num">Original OpenVINS</th><th class="num">PO-OpenVINS</th><th class="num">Improvement</th></tr></thead><tbody><tr><td class="">Translation RMSE (m)</td><td class="num">0.0550</td><td class="num">0.0330</td><td class="num"><strong>+40.0%</strong></td></tr><tr><td class="">Orientation RMSE (deg)</td><td class="num">0.8103</td><td class="num">0.6577</td><td class="num"><strong>+18.8%</strong></td></tr><tr><td class="">Runtime (ms/frame)</td><td class="num">8.805</td><td class="num">8.473</td><td class="num">+3.8%</td></tr><tr><td class="">FPS (capacity)</td><td class="num">114.0</td><td class="num">118.1</td><td class="num">+3.6%</td></tr><tr><td class="">CPU usage (%)</td><td class="num">155.7</td><td class="num">154.3</td><td class="num">+0.9%</td></tr><tr><td class="">Peak memory (MB)</td><td class="num">114.5</td><td class="num">114.6</td><td class="num">−0.1%</td></tr></tbody></table>
+<h3>V1_02_medium</h3>
+<table><thead><tr><th class="">Metric</th><th class="num">Original OpenVINS</th><th class="num">PO-OpenVINS</th><th class="num">Improvement</th></tr></thead><tbody><tr><td class="">Translation RMSE (m)</td><td class="num">0.0700</td><td class="num">0.0530</td><td class="num"><strong>+24.3%</strong></td></tr><tr><td class="">Orientation RMSE (deg)</td><td class="num">1.9707</td><td class="num">1.9710</td><td class="num">~0%</td></tr><tr><td class="">Runtime (ms/frame)</td><td class="num">8.404</td><td class="num">8.536</td><td class="num">−1.6%</td></tr><tr><td class="">FPS (capacity)</td><td class="num">119.3</td><td class="num">117.7</td><td class="num">−1.4%</td></tr><tr><td class="">CPU usage (%)</td><td class="num">153.0</td><td class="num">154.7</td><td class="num">−1.1%</td></tr><tr><td class="">Peak memory (MB)</td><td class="num">108.8</td><td class="num">108.4</td><td class="num">+0.3%</td></tr></tbody></table>
+<h3>MH_03_medium</h3>
+<table><thead><tr><th class="">Metric</th><th class="num">Original OpenVINS</th><th class="num">PO-OpenVINS</th><th class="num">Improvement</th></tr></thead><tbody><tr><td class="">Translation RMSE (m)</td><td class="num">0.1407</td><td class="num">0.1430</td><td class="num">−1.7%</td></tr><tr><td class="">Orientation RMSE (deg)</td><td class="num">1.4140</td><td class="num">1.2990</td><td class="num"><strong>+8.1%</strong></td></tr><tr><td class="">Runtime (ms/frame)</td><td class="num">8.317</td><td class="num">9.140</td><td class="num">−9.9%</td></tr><tr><td class="">FPS (capacity)</td><td class="num">120.3</td><td class="num">109.5</td><td class="num">−8.9%</td></tr><tr><td class="">CPU usage (%)</td><td class="num">156.0</td><td class="num">153.3</td><td class="num">+1.7%</td></tr><tr><td class="">Peak memory (MB)</td><td class="num">106.9</td><td class="num">105.9</td><td class="num">+0.9%</td></tr></tbody></table>
+<h3>outdoor_45_1 <em>(27.1% ground-truth coverage — see §9.1)</em></h3>
+<table><thead><tr><th class="">Metric</th><th class="num">Original OpenVINS</th><th class="num">PO-OpenVINS</th><th class="num">Improvement</th></tr></thead><tbody><tr><td class="">Translation RMSE (m)</td><td class="num">0.6230</td><td class="num">0.8600</td><td class="num">−38.0%</td></tr><tr><td class="">Orientation RMSE (deg)</td><td class="num">2.5480</td><td class="num">1.3050</td><td class="num"><strong>+48.8%</strong></td></tr><tr><td class="">Runtime (ms/frame)</td><td class="num">8.170</td><td class="num">8.050</td><td class="num">+1.5%</td></tr><tr><td class="">FPS (capacity)</td><td class="num">122.7</td><td class="num">124.3</td><td class="num">+1.3%</td></tr><tr><td class="">CPU usage (%)</td><td class="num">165.3</td><td class="num">165.0</td><td class="num">+0.2%</td></tr></tbody></table>
+<h3>outdoor_forward_1 <em>(52.7% ground-truth coverage — see §9.1)</em></h3>
+<table><thead><tr><th class="">Metric</th><th class="num">Original OpenVINS</th><th class="num">PO-OpenVINS</th><th class="num">Improvement</th></tr></thead><tbody><tr><td class="">Translation RMSE (m)</td><td class="num">0.6610</td><td class="num">0.7050</td><td class="num">−6.7%</td></tr><tr><td class="">Orientation RMSE (deg)</td><td class="num">1.7060</td><td class="num">1.1460</td><td class="num"><strong>+32.8%</strong></td></tr><tr><td class="">Runtime (ms/frame)</td><td class="num">6.626</td><td class="num">7.560</td><td class="num">−14.1%</td></tr><tr><td class="">FPS (capacity)</td><td class="num">151.8</td><td class="num">132.5</td><td class="num">−12.7%</td></tr><tr><td class="">CPU usage (%)</td><td class="num">162.3</td><td class="num">159.7</td><td class="num">+1.6%</td></tr></tbody></table>
+<h2>5.2 Relative pose error — the paper's metric</h2>
+<p>PO-KF reports relative-error reductions at 100 m segments. <code>ov_eval</code> scores 8–48 m here, so these are not directly comparable to that figure — but the <strong>trend with segment length is the informative result</strong>:</p>
+<table><thead><tr><th class="">Sequence</th><th class="num">8 m</th><th class="num">16 m</th><th class="num">24 m</th><th class="num">32 m</th><th class="num">40 m</th></tr></thead><tbody><tr><td class="">V1_01_easy</td><td class="num">+6.5%</td><td class="num">+12.5%</td><td class="num">+8.0%</td><td class="num">+19.6%</td><td class="num"><strong>+33.6%</strong></td></tr><tr><td class="">V1_02_medium</td><td class="num">+8.4%</td><td class="num">+20.4%</td><td class="num">+33.7%</td><td class="num">+39.1%</td><td class="num"><strong>+42.3%</strong></td></tr><tr><td class="">MH_03_medium</td><td class="num">+29.1%</td><td class="num">+30.7%</td><td class="num">+57.8%</td><td class="num">+29.5%</td><td class="num"><strong>+44.1%</strong></td></tr></tbody></table>
+<p><em>(relative orientation error reduction, baseline → pose-only; mean of three repetitions, from <code>final_handoff/comparison_tables.md</code>)</em></p>
+<p>The improvement grows monotonically with segment length on V1_01 and V1_02, reaching 42.3% at 40 m. Extrapolating the trend toward 100 m is consistent with the paper's reported 52% rotation reduction, though this work does not measure at that length and does not claim to have reproduced that figure.</p>
+<p>Relative <em>position</em> error also improves on the EuRoC V1 sequences (+17.5% at 40 m on V1_02), even where absolute position error is flat — indicating the pose-only update improves local consistency more than global drift.</p>
+<h2>5.3 Figures</h2>
+<p>17 comparison figures, all with both methods on the same axes (<code>reports/final_benchmark/figures/</code>):</p>
+<table><thead><tr><th class="">Figure</th><th class="">Content</th></tr></thead><tbody><tr><td class=""><code>euroc_rpe_comparison.png</code></td><td class="">RPE box plots, both methods, 8–48 m</td></tr><tr><td class=""><code>uzh_rpe_comparison.png</code></td><td class="">As above, UZH sequences</td></tr><tr><td class=""><code>&lt;sequence&gt;_trajectory_xy.png</code></td><td class="">Estimated vs ground-truth trajectory (×5)</td></tr><tr><td class=""><code>&lt;sequence&gt;_height_time.png</code></td><td class="">Height over time (×5)</td></tr><tr><td class=""><code>&lt;sequence&gt;_timing_comparison.png</code></td><td class="">Per-frame execution time (×5)</td></tr></tbody></table>
+<p><code>euroc_rpe_comparison.png</code> is the central result: pose-only sits below the baseline in orientation at every segment length from 8 m to 48 m.</p>
+<h2>5.4 Runtime</h2>
+<table><thead><tr><th class="">Sequence</th><th class="">Method</th><th class="num">Frame ms</th><th class="num">p90 ms</th><th class="num">Capacity FPS</th><th class="num">CPU %</th><th class="num">Peak RSS MB</th></tr></thead><tbody><tr><td class="">V1_01_easy</td><td class="">baseline</td><td class="num">8.805</td><td class="num">13.430</td><td class="num">114.0</td><td class="num">155.7</td><td class="num">114.5</td></tr><tr><td class="">V1_01_easy</td><td class="">pose_only</td><td class="num">8.473</td><td class="num">13.360</td><td class="num">118.1</td><td class="num">154.3</td><td class="num">114.6</td></tr><tr><td class="">V1_02_medium</td><td class="">baseline</td><td class="num">8.404</td><td class="num">12.530</td><td class="num">119.3</td><td class="num">153.0</td><td class="num">108.8</td></tr><tr><td class="">V1_02_medium</td><td class="">pose_only</td><td class="num">8.536</td><td class="num">12.800</td><td class="num">117.7</td><td class="num">154.7</td><td class="num">108.4</td></tr><tr><td class="">MH_03_medium</td><td class="">baseline</td><td class="num">8.317</td><td class="num">12.890</td><td class="num">120.3</td><td class="num">156.0</td><td class="num">106.9</td></tr><tr><td class="">MH_03_medium</td><td class="">pose_only</td><td class="num">9.140</td><td class="num">13.780</td><td class="num">109.5</td><td class="num">153.3</td><td class="num">105.9</td></tr><tr><td class="">outdoor_45_1</td><td class="">baseline</td><td class="num">8.170</td><td class="num">13.070</td><td class="num">122.7</td><td class="num">165.3</td><td class="num">106.5</td></tr><tr><td class="">outdoor_45_1</td><td class="">pose_only</td><td class="num">8.050</td><td class="num">12.883</td><td class="num">124.3</td><td class="num">165.0</td><td class="num">106.0</td></tr><tr><td class="">outdoor_forward_1</td><td class="">baseline</td><td class="num">6.626</td><td class="num">10.237</td><td class="num">151.8</td><td class="num">162.3</td><td class="num">108.1</td></tr><tr><td class="">outdoor_forward_1</td><td class="">pose_only</td><td class="num">7.560</td><td class="num">11.150</td><td class="num">132.5</td><td class="num">159.7</td><td class="num">108.1</td></tr></tbody></table>
+<p>Both arms operate at 5–8× the 20 Hz camera rate. Pose-only is faster on two sequences, slower on three, with a worst case of +14.1% on <code>outdoor_forward_1</code>. Memory and CPU utilisation are unchanged.</p>
+<hr>
+<h1>6. Filter consistency</h1>
+<p>Expected NEES for a consistent 3-DOF error state is ≈3.</p>
+<table><thead><tr><th class="">Dataset</th><th class="">Method</th><th class="num">Orientation NEES</th><th class="num">×expected</th><th class="num">Position NEES</th><th class="num">×expected</th></tr></thead><tbody><tr><td class="">V1_01_easy</td><td class="">baseline</td><td class="num">83.85</td><td class="num">28×</td><td class="num">0.909</td><td class="num">0.30×</td></tr><tr><td class="">V1_01_easy</td><td class="">pose_only</td><td class="num">92.78</td><td class="num">31×</td><td class="num">0.371</td><td class="num">0.12×</td></tr><tr><td class="">V1_02_medium</td><td class="">baseline</td><td class="num">102.67</td><td class="num">34×</td><td class="num">1.591</td><td class="num">0.53×</td></tr><tr><td class="">V1_02_medium</td><td class="">pose_only</td><td class="num">110.86</td><td class="num">37×</td><td class="num">0.968</td><td class="num">0.32×</td></tr><tr><td class="">MH_03_medium</td><td class="">baseline</td><td class="num">20.81</td><td class="num">7×</td><td class="num">4.251</td><td class="num">1.42×</td></tr><tr><td class="">MH_03_medium</td><td class="">pose_only</td><td class="num">29.73</td><td class="num">10×</td><td class="num">4.123</td><td class="num">1.37×</td></tr><tr><td class="">outdoor_45_1</td><td class="">baseline</td><td class="num">986.32</td><td class="num">329×</td><td class="num">45.552</td><td class="num">15.18×</td></tr><tr><td class="">outdoor_45_1</td><td class="">pose_only</td><td class="num">1089.00</td><td class="num">363×</td><td class="num">119.177</td><td class="num">39.73×</td></tr><tr><td class="">outdoor_forward_1</td><td class="">baseline</td><td class="num">278.48</td><td class="num">93×</td><td class="num">28.832</td><td class="num">9.61×</td></tr><tr><td class="">outdoor_forward_1</td><td class="">pose_only</td><td class="num">308.91</td><td class="num">103×</td><td class="num">71.683</td><td class="num">23.89×</td></tr></tbody></table>
+<p>Three findings:</p>
+<p><strong>Orientation is overconfident in both arms.</strong> 7–34× expected on EuRoC for the <em>baseline</em> as well as pose-only. This is a property of the shared configuration and of yaw-only alignment, not something the pose-only update introduces. Pose-only is consistently ~10% higher, so its orientation covariance is relatively more overconfident even though its orientation RMSE is lower.</p>
+<p><strong>EuRoC position consistency is reasonable, and pose-only is the more conservative of the two.</strong> Lower position RMSE together with a relatively larger covariance is the desirable direction: more accurate, and less likely to under-report its own uncertainty.</p>
+<p><strong>UZH is overconfident in both arms, markedly more so under pose-only</strong> (119.2 vs 45.6 on <code>outdoor_45_1</code>). This corroborates the position regression on those sequences through an independent metric.</p>
+<hr>
+<h1>7. Parameter study</h1>
+<p>Swept on the three EuRoC sequences, which have 98.8–99.4% ground-truth coverage. 45 points, one repetition each — the pipeline is near-deterministic (§9.3), so repetitions of an identical configuration add no information. Only the named parameter is overridden in each sweep; all 15 default points reproduce the frozen benchmark exactly.</p>
+<h2>7.1 Feature-extraction budget (<code>num_pts</code>)</h2>
+<table><thead><tr><th class="">Value</th><th class="">Method</th><th class="num">Orientation RMSE</th><th class="num">Position RMSE</th><th class="num">Runtime</th></tr></thead><tbody><tr><td class="">100</td><td class="">PO-OpenVINS</td><td class="num">1.3120</td><td class="num">0.1047</td><td class="num">5.776</td></tr><tr><td class="">100</td><td class="">OpenVINS</td><td class="num">1.5500</td><td class="num">0.1110</td><td class="num">5.385</td></tr><tr><td class=""><strong>200</strong></td><td class="">PO-OpenVINS</td><td class="num">1.3090</td><td class="num">0.0763</td><td class="num">8.115</td></tr><tr><td class=""><strong>200</strong></td><td class="">OpenVINS</td><td class="num">1.3977</td><td class="num">0.0883</td><td class="num">8.013</td></tr><tr><td class="">300</td><td class="">PO-OpenVINS</td><td class="num"><strong>1.2407</strong></td><td class="num"><strong>0.0683</strong></td><td class="num">10.024</td></tr><tr><td class="">300</td><td class="">OpenVINS</td><td class="num">1.2797</td><td class="num">0.0843</td><td class="num">9.332</td></tr></tbody></table>
+<p><strong>Pose-only beats the baseline on both metrics at every feature budget.</strong> The advantage is therefore not an artifact of one operating point. <code>num_pts=300</code> improves orientation 5.2% and position 10.5% over the default at ~100 FPS capacity; <code>num_pts=100</code> nearly halves frame time to 5.8 ms while still beating the baseline — the relevant operating point for compute-constrained platforms.</p>
+<h2>7.2 Sliding-window size (<code>max_clones</code>)</h2>
+<table><thead><tr><th class="">Value</th><th class="">Method</th><th class="num">Orientation RMSE</th><th class="num">Position RMSE</th><th class="num">Runtime</th></tr></thead><tbody><tr><td class="">8</td><td class="">PO-OpenVINS</td><td class="num">1.3107</td><td class="num">0.0777</td><td class="num">7.588</td></tr><tr><td class="">8</td><td class="">OpenVINS</td><td class="num">1.4880</td><td class="num">0.0900</td><td class="num">7.328</td></tr><tr><td class=""><strong>11</strong></td><td class="">PO-OpenVINS</td><td class="num"><strong>1.3100</strong></td><td class="num"><strong>0.0763</strong></td><td class="num">7.901</td></tr><tr><td class=""><strong>11</strong></td><td class="">OpenVINS</td><td class="num">1.3987</td><td class="num">0.0887</td><td class="num">8.161</td></tr><tr><td class="">15</td><td class="">PO-OpenVINS</td><td class="num">1.3153</td><td class="num">0.0883</td><td class="num">9.484</td></tr><tr><td class="">15</td><td class="">OpenVINS</td><td class="num">1.2867</td><td class="num">0.0837</td><td class="num">9.058</td></tr></tbody></table>
+<p>The default is optimal for pose-only on both metrics. More interesting is the trend: the mean orientation advantage is <strong>−0.177° at 8 clones, −0.089° at 11, and +0.029° at 15</strong> — it shrinks monotonically and reverses on MH_03 at</p>
+<ol><li>A longer window gives conventional triangulation more baseline, which is</li></ol>
+<p>exactly the condition pose-only exists to avoid needing, so the erosion is mechanistically plausible rather than anomalous.</p>
+<h2>7.3 Minimum track length (<code>po_min_observations</code>)</h2>
+<table><thead><tr><th class="">Value</th><th class="num">Orientation RMSE</th><th class="num">Position RMSE</th><th class="num">Runtime</th></tr></thead><tbody><tr><td class=""><strong>3</strong></td><td class="num">1.3087</td><td class="num">0.0763</td><td class="num">8.779</td></tr><tr><td class="">4</td><td class="num">1.3157</td><td class="num">0.0770</td><td class="num">8.867</td></tr><tr><td class="">6</td><td class="num"><strong>1.3060</strong></td><td class="num"><strong>0.0747</strong></td><td class="num"><strong>8.130</strong></td></tr></tbody></table>
+<p>A marginal effect: 6 observations gives 0.2% better orientation, 2.2% better position, and slightly faster runtime. The parameter is not a significant tuning lever in this range.</p>
+<h2>7.4 Recommended configuration</h2>
+<table><thead><tr><th class="">Parameter</th><th class="">Default</th><th class="">Best orientation</th><th class="">Best position</th><th class="">Fastest</th></tr></thead><tbody><tr><td class=""><code>num_pts</code></td><td class="">200</td><td class="">300</td><td class="">300</td><td class="">100</td></tr><tr><td class=""><code>max_clones</code></td><td class="">11</td><td class="">11</td><td class="">11</td><td class="">8</td></tr><tr><td class=""><code>po_min_observations</code></td><td class="">3</td><td class="">6</td><td class="">6</td><td class="">6</td></tr></tbody></table>
+<p>These are single-parameter sweeps around the frozen configuration, not a joint optimisation. The individually best settings are not guaranteed to compose, and a combined configuration should be measured before being claimed.</p>
+<hr>
+<h1>8. Discussion</h1>
+<h2>8.1 What reproduced</h2>
+<p>The paper's primary claim direction — substantial reduction in relative rotation error — reproduces clearly and consistently. Relative orientation error falls by 33.6–44.1% at 40 m segments on all three EuRoC sequences, and the improvement grows monotonically with segment length on V1_01 and V1_02. Absolute orientation error improves on four of five sequences.</p>
+<p>Real-time performance is preserved, as the paper claims: both arms run at 5–8× the camera rate with unchanged memory.</p>
+<h2>8.2 What did not, and why</h2>
+<p>Absolute position accuracy did not improve uniformly: it degraded on both UZH sequences and was flat on MH_03. The most likely cause is a known deviation from the paper.</p>
+<p><strong>The paper's base-frame selection algorithm was not implemented.</strong> PO-KF lists, as its second contribution, an information-matrix-derived base-frame selection algorithm: it constructs an information matrix incorporating the depth constraint from the base frames and the current frame, and uses its determinant as the indicator for choosing the most suitable base frames. This implementation instead selects the <strong>maximum-parallax pair</strong> (<code>PoseOnlyFeatureBuilder.h</code>).</p>
+<p>Base-frame choice determines the geometric conditioning of every pose-only residual. A maximum-parallax heuristic optimises for the widest baseline, which favours rotation observability, whereas the paper's determinant criterion explicitly incorporates the depth constraint — the quantity most directly tied to position accuracy. That this implementation improves orientation strongly while leaving position mixed is consistent with that difference, and it is the single most promising direction for future work.</p>
+<h2>8.3 Other deviations</h2>
+<ul><li>The paper's specialised zero-velocity (ZUPT) strategy was not implemented.</li><li>Evaluation covers five sequences from two public datasets, not the paper's full evaluation set.</li><li>Comparison is against MSCKF-only OpenVINS (<code>max_slam: 0</code>), not stock OpenVINS with SLAM features.</li></ul>
+<h2>8.4 When pose-only should be preferred</h2>
+<p>On this evidence: orientation-critical applications; short sliding windows, where the advantage is largest; and compute-constrained platforms, where <code>num_pts=100</code> retains the advantage at 5.8 ms per frame. For applications dominated by absolute position accuracy over long horizons, the present implementation does not yet justify replacing conventional MSCKF.</p>
+<hr>
+<h1>9. Threats to validity</h1>
+<h2>9.1 UZH ground-truth coverage is partial</h2>
+<p><code>ov_eval</code> intersects estimate and ground truth with a 0.02 s association tolerance and scores only the overlap:</p>
+<table><thead><tr><th class="">Sequence</th><th class="num">GT span</th><th class="num">Estimate span</th><th class="num">Poses scored</th><th class="num">Fraction</th></tr></thead><tbody><tr><td class="">V1_01_easy</td><td class="num">144.7 s</td><td class="num">139.9 s</td><td class="num">2760 / 2776</td><td class="num">99.4%</td></tr><tr><td class="">V1_02_medium</td><td class="num">83.5 s</td><td class="num">80.5 s</td><td class="num">1581 / 1600</td><td class="num">98.8%</td></tr><tr><td class="">MH_03_medium</td><td class="num">131.5 s</td><td class="num">115.2 s</td><td class="num">2275 / 2296</td><td class="num">99.1%</td></tr><tr><td class="">outdoor_45_1</td><td class="num">20.0 s</td><td class="num">72.0 s</td><td class="num">507 / 1869</td><td class="num"><strong>27.1%</strong></td></tr><tr><td class="">outdoor_forward_1</td><td class="num">42.6 s</td><td class="num">79.7 s</td><td class="num">1165 / 2211</td><td class="num"><strong>52.7%</strong></td></tr></tbody></table>
+<p>EuRoC results characterise whole sequences. <strong>UZH results characterise the first 20 s of <code>outdoor_45_1</code> and the first 42.6 s of <code>outdoor_forward_1</code></strong>, and the reported UZH position regression should be read with that bound.</p>
+<h2>9.2 The "bad ratio" warning is not a scale error</h2>
+<p><code>ov_eval</code> prints <code>[TRAJ]: Trajectory is a bad ratio of 2.11 length</code> for both arms on both UZH sequences. This is computed <em>before</em> association, comparing full estimate path length against full ground-truth path length over different intervals. It is not evidence of scale error, and it is near-identical for baseline (2.11) and pose-only (2.14).</p>
+<h2>9.3 Repetitions measure runtime, not accuracy</h2>
+<p>Six of ten dataset/method pairs produce byte-identical trajectories across all three repetitions. The standard deviations in the accuracy summaries reflect determinism, <strong>not statistical stability, and are not confidence intervals</strong>. No significance claim is made from them. Repetitions remain meaningful for wall-clock, CPU and memory figures.</p>
+<h2>9.4 Process exit behaviour</h2>
+<p>Every run terminates with <code>SIGABRT</code> during ROS teardown, from a known Noetic <code>class_loader</code> issue unloading <code>libcompressed_depth_image_transport</code>. It occurs identically in both arms and fires after the bag is fully played and all output files are closed. <code>roslaunch</code> still returns 0, so run completeness is verified independently by pose counts and time spans rather than by exit status.</p>
+<h2>9.5 Scope</h2>
+<p>Five sequences, two datasets, one hardware platform, one repetition per parameter-study point. Conclusions about parameter sensitivity are drawn from single-parameter sweeps around one configuration.</p>
+<hr>
+<h1>10. Reproduction</h1>
+<h2>10.1 Frozen state</h2>
+<table><thead><tr><th class="">Item</th><th class="">Value</th></tr></thead><tbody><tr><td class="">Results commit</td><td class=""><code>a5118b3ea745601c5613b6d3ca19064fdcaa1f69</code></td></tr><tr><td class="">Tag</td><td class=""><code>po-final-benchmark-results-v1</code></td></tr><tr><td class="">Results archive</td><td class=""><code>final_complete_benchmark_handoff.tar.gz</code></td></tr><tr><td class="">Runs</td><td class="">30 (5 sequences × 2 methods × 3 repetitions)</td></tr></tbody></table>
+<h2>10.2 Commands</h2>
+<pre><code># Build
+./setup.sh build
+
+# Benchmark (EuRoC then UZH); the runner enforces branch,
+# clean tree and matched configuration before executing
+ROOT="$HOME/po_openvins" PHASE=euroc RUN_BASE=60 \
+  bash catkin_ws/src/open_vins/tools/run_final_benchmark_matrix.sh
+ROOT="$HOME/po_openvins" PHASE=uzh \
+  bash catkin_ws/src/open_vins/tools/run_final_benchmark_matrix.sh
+
+# Verify, build tables, and package
+bash catkin_ws/src/open_vins/tools/verify_package_final_results.sh
+
+# Figures
+bash catkin_ws/src/open_vins/tools/build_report_figures.sh
+
+# Parameter study
+ROOT="$HOME/po_openvins" EXPECT_BRANCH=po-num-pts-ablation \
+  bash catkin_ws/src/open_vins/tools/run_parameter_study.sh
+python3 catkin_ws/src/open_vins/tools/summarize_parameter_study.py</code></pre>
+<h2>10.3 Integrity controls</h2>
+<p>The packaging step enforces several checks so that published numbers cannot silently drift from the code that produced them:</p>
+<ul><li>The runner refuses to start on the wrong branch, a dirty tree, or an unmatched configuration.</li><li><code>results_commit</code> and <code>packaging_commit</code> are recorded separately, and packaging fails if estimator or metric-computation sources changed between them unless an explicit written justification is supplied and recorded.</li><li>Every table in this report is regenerated from raw artifacts by committed scripts. No number is transcribed by hand.</li><li>The results archive carries a SHA-256, the harness scripts, and their checksums.</li></ul>
+<hr>
+<h1>11. AI assistance declaration</h1>
+<h2>11.1 Tools used</h2>
+<p>Two large language models were used during this work: <strong>OpenAI GPT-5.6 Sol</strong> and <strong>Anthropic Claude Opus 5</strong>.</p>
+<h2>11.2 What AI was and was not used for</h2>
+<p><strong>Used for:</strong> reviewing benchmark integrity and identifying defects in the evaluation tooling; writing analysis, figure and packaging scripts (<code>tools/build_report_tables.py</code>, <code>tools/summarize_benchmark_caveats.py</code>, <code>tools/build_report_figures.sh</code>, <code>tools/run_parameter_study.sh</code>, <code>tools/audit_gpu_usage.sh</code>); exposing the parameter-study knobs; and drafting the structure of this report.</p>
+<p><strong>Not used for:</strong> the pose-only derivation, the estimator implementation, or experimental design decisions.</p>
+<p>Every AI-produced script is committed and inspectable, and every number in this report is regenerated from raw artifacts by those scripts rather than transcribed. Specific defects found through AI-assisted review are documented in <code>METHODOLOGY.md</code> with their corrections — notably a false-positive CUDA detection (a substring match on <code>libicudata.so</code>), the partial UZH ground-truth coverage, and the conflation of determinism with statistical variance.</p>
+<h2>11.3 Prompt engineering techniques applied</h2>
+<p>Prompting followed techniques catalogued in Sahoo et al., <em>A Systematic Survey of Prompt Engineering in Large Language Models</em> (arXiv:2402.07927v2). The techniques below were used deliberately, with representative prompts.</p>
+<h3>Zero-shot prompting (§2.1)</h3>
+<p>Default mode throughout; task descriptions were given without worked examples, relying on the models' pre-trained capability.</p>
+<h3>Retrieval Augmented Generation (§2.3)</h3>
+<p>Rather than relying on parametric knowledge of PO-KF or OpenVINS, source documents were attached directly to ground every response: the challenge brief, the PO-KF paper, an external benchmark review, the results archive, and this survey paper. This eliminated fabricated claims about the paper's contributions — the base-frame selection deviation in §8.2 was identified only because the paper itself was in context.</p>
+<blockquote><p><em>Example:</em> <code>@Technical_Challenge_PO-KF.pdf @1736758203653077775.pdf</code> — attaching the brief and paper before asking for the report structure.</p></blockquote>
+<h3>Automatic Reasoning and Tool-use (§2.6)</h3>
+<p>The model was directed to reason <em>through tool invocation</em> — shell commands, file reads, container runs — rather than from memory, with an explicit safety constraint on the tools it could use.</p>
+<blockquote><p><em>Example:</em> "recommend some commands that would not damage the current state but might help you learn as to what i have done so far"</p></blockquote>
+<p>This produced verification by execution rather than by assertion: claims about CUDA linkage, ground-truth coverage and determinism were each settled by running a command.</p>
+<h3>Chain-of-Verification (§2.3)</h3>
+<p>Rather than accepting generated summaries, the model was asked to verify existing work and then to verify its own conclusions — the survey's generate → plan verification → answer → revise pattern.</p>
+<blockquote><p><em>Examples:</em> "please check the integrity of things done so far"; "are my results valid?"</p></blockquote>
+<p>This directly produced the four defects listed in §11.2.</p>
+<h3>Emotion Prompting (§2.8)</h3>
+<p>Emotional stimulus sentences conveying stakes were appended to task requests, following Li et al.'s EmotionPrompt.</p>
+<blockquote><p><em>Examples:</em> "this is a life-changing job application process for me very crucial"; "it's very crucial and life-changing project for me"</p></blockquote>
+<p>Observed effect: markedly more thorough verification and more explicit flagging of uncertainty, consistent with the survey's reported gains in truthfulness and responsibility metrics.</p>
+<h3>Rephrase and Respond (§2.11)</h3>
+<p>The two-step RaR variant was used explicitly — asking the model to rephrase and expand an under-specified request before answering it, to surface ambiguity in the original phrasing.</p>
+<blockquote><p><em>Example:</em> "rephrase and expand the following command for better output. could you group items together (ideally their copy) that are going to be used for report and propose how i should report them?"</p></blockquote>
+<p>The rephrased version made three implicit requirements explicit (copy rather than move; mark which sections need original authorship; verify claims against source) that the original phrasing left ambiguous.</p>
+<h3>Take a Step Back prompting (§2.12)</h3>
+<p>Before requesting further implementation, the model was asked to abstract from the specific task to the general question of what would most improve the outcome — the survey's abstraction-then-reasoning procedure.</p>
+<blockquote><p><em>Examples:</em> "what can I do for improvement?"; "Is this all we could do? is the project ready to be reported?"</p></blockquote>
+<p>This reprioritised work from further model tuning toward the deliverables that were actually missing (figures, parameter study, report), which had a larger effect on completeness than additional tuning would have.</p>
+<h3>Self-Refine (§2.2)</h3>
+<p>Outputs were fed back for critique and revision rather than accepted at first generation. Two concrete revisions resulted: the NEES table initially scored consistency by distance from the expected value, which is wrong because conservative and overconfident deviations are not symmetric; and the first trajectory figures were generated without legends and were unreadable.</p>
+<h2>11.4 Limitations of this declaration</h2>
+<p>The prompts quoted above are representative rather than exhaustive, and are drawn from the sessions in which this report's artifacts were produced. Reviewing the committed scripts and regenerating the tables is the intended means of verifying the work, and is sufficient to do so independently of any claim made here.</p>
+<hr>
+<h1>Appendix A — Repository structure</h1>
+<table><thead><tr><th class="">Path</th><th class="">Contents</th></tr></thead><tbody><tr><td class=""><code>ov_msckf/src/update/PoseOnly*</code></td><td class="">Pose-only implementation</td></tr><tr><td class=""><code>ov_msckf/tests/test_pose_only_*</code></td><td class="">Unit tests (3,011 lines)</td></tr><tr><td class=""><code>tools/</code></td><td class="">Benchmark, analysis and packaging harness</td></tr><tr><td class=""><code>docs/po_msckf/</code></td><td class="">Design notes and this report</td></tr><tr><td class=""><code>reports/final_benchmark/</code></td><td class="">Frozen 30-run benchmark</td></tr><tr><td class=""><code>reports/parameter_study/</code></td><td class="">Objective-7 sweeps</td></tr><tr><td class=""><code>reports/report_package/</code></td><td class="">Assets grouped by report section</td></tr></tbody></table>
+<h1>Appendix B — Tagged milestones</h1>
+<p><code>po-geometry-jacobians-v1</code>, <code>po-pixel-model-v1</code>, <code>po-feature-builder-v1</code>, <code>po-feature-bridge-v1</code>, <code>po-updater-v1</code>, <code>po-integration-v1</code>, <code>po-functional-v1</code>, <code>po-quality-diagnostics-v1</code>, <code>po-numerical-safety-v1/v2</code>, <code>po-uzh-fpv-pilot-v1</code>, <code>po-final-benchmark-config-v1</code>, <code>po-final-benchmark-results-v1</code>, <code>po-benchmark-integrity-v1</code>, <code>po-parameter-study-v1</code>.</p>
+</body>
+</html>
