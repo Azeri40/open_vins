@@ -51,8 +51,9 @@ Conventional MSCKF constructs its visual measurement equation by first
 triangulating a feature's 3D position from multi-view observations, then
 projecting that position into each camera frame. Two costs follow.
 
-**Linearization error.** The estimated 3D position enters the measurement
-equation, and error in that estimate propagates into the residual and
+**Linearization error.** Mourikis and Roumeliotis [1] describe the MSCKF
+measurement model as optimal *"up to linearization errors"*. The estimated 3D
+position enters the measurement equation, and error in that estimate propagates into the residual and
 Jacobian. Null-space projection removes the *state* dependence on the feature
 position but does not remove the linearization error already committed in
 constructing it.
@@ -67,7 +68,12 @@ accumulated state error to grow between corrections.
 ## 2.2 The pose-only residual
 
 The pose-only representation builds on the equivalence between two-view
-visual geometry and a pair of camera poses. A feature's position is
+visual geometry and a pair of camera poses, established by Cai et al. [3]:
+the two-view imaging equation is *"for the first time formulated as a
+function of pure pose, independent of 3D feature point coordinates"*, with
+the depth information *"totally parameterized by relative pose"*. Cai et al.
+[4] extend this to multi-view geometry, removing feature coordinates from
+optimisation entirely and reconstructing them analytically afterwards. A feature's position is
 represented implicitly by the poses of two selected *base frames* together
 with its bearing observations in those frames. The reprojection residual then
 becomes a function of camera poses and bearing measurements alone.
@@ -105,7 +111,10 @@ Each row was verified against the implementation; see §3.3.
 The paper lists four contributions. This work implements the first. The
 others are stated here so the comparison is read correctly:
 
-1. The pose-only Kalman filter measurement model — **implemented**.
+1. The pose-only Kalman filter measurement model — **implemented**. The
+   pose-only idea reached optimisation-based VIO first, in PO-VINS [5],
+   which reports 33–56% state-estimation efficiency gains; PO-KF [6] is the
+   filter-side counterpart.
 2. An **information-matrix-derived base-frame selection algorithm**, using
    the determinant of an information matrix incorporating the depth
    constraint to identify the most suitable base frames — **not
@@ -384,6 +393,25 @@ configuration and of yaw-only alignment, not something the pose-only update
 introduces. Pose-only is consistently ~10% higher, so its orientation
 covariance is relatively more overconfident even though its orientation RMSE
 is lower.
+
+This is a documented property of EKF-based VINS rather than an anomaly of
+this implementation. Kottas et al. [8] show that standard EKF linearisation
+"can fundamentally alter the system observability properties … allow[ing] the
+influx of spurious information, leading to inconsistency", and define an
+inconsistent estimator as one "overconfident in the accuracy of its
+estimates". Hesch et al. [9] identify the specific mechanism: global rotation
+about the gravity vector becomes *erroneously observable* when Jacobians are
+evaluated at estimated rather than true states, so the filter gains spurious
+yaw information — which "increases the estimation errors, while erroneously
+reducing the estimator uncertainty". Li and Mourikis [7] prove the same for
+both MSCKF and EKF-SLAM formulations, showing the linearised observability
+mismatch "causes the filters to underestimate the uncertainty in the state
+estimates".
+
+The benchmark configuration already applies First-Estimates Jacobians
+(`use_fej: true`), one of the standard mitigations [7]. The
+observability-constrained EKF of [8, 9] is the untried alternative and is a
+concrete direction for improving orientation consistency in both arms.
 
 **EuRoC position consistency is reasonable, and pose-only is the more
 conservative of the two.** Lower position RMSE together with a relatively
@@ -753,6 +781,46 @@ drawn from the sessions in which this report's artifacts were produced.
 Reviewing the committed scripts and regenerating the tables is the intended
 means of verifying the work, and is sufficient to do so independently of any
 claim made here.
+
+---
+
+# References
+
+[1] A. I. Mourikis and S. I. Roumeliotis. *A Multi-State Constraint Kalman
+Filter for Vision-aided Inertial Navigation.* IEEE ICRA, 2007.
+
+[2] P. Geneva, K. Eckenhoff, W. Lee, Y. Yang and G. Huang. *OpenVINS: A
+Research Platform for Visual-Inertial Estimation.* IEEE ICRA, 2020.
+
+[3] Q. Cai, Y. Wu, L. Zhang and P. Zhang. *Equivalent Constraints for Two-View
+Geometry: Pose Solution/Pure Rotation Identification and 3D Reconstruction.*
+
+[4] Q. Cai, L. Zhang, Y. Wu, W. Yu and D. Hu. *A Pose-only Solution to Visual
+Reconstruction and Navigation.*
+
+[5] H. Tang, T. Zhang, L. Wang, G. Wang and X. Niu. *PO-VINS: An Efficient and
+Robust Pose-Only Visual-Inertial State Estimator With LiDAR Enhancement.*
+
+[6] L. Wang, H. Tang, T. Zhang, Y. Wang, Q. Zhang and X. Niu. *PO-KF: A
+Pose-Only Representation-based Kalman Filter for Visual Inertial Odometry.*
+IEEE Internet of Things Journal, 2025.
+
+[7] M. Li and A. I. Mourikis. *High-Precision, Consistent EKF-based
+Visual-Inertial Odometry.*
+
+[8] D. G. Kottas, J. A. Hesch, S. L. Bowman and S. I. Roumeliotis. *On the
+Consistency of Vision-aided Inertial Navigation.* ISER, 2012.
+
+[9] J. A. Hesch, D. G. Kottas, S. L. Bowman and S. I. Roumeliotis.
+*Consistency Analysis and Improvement of Vision-aided Inertial Navigation.*
+IEEE Transactions on Robotics, 30(1), 2014.
+
+[10] G. Huang. *Visual-Inertial Navigation: A Concise Review.*
+arXiv:1906.02650, 2019.
+
+[11] P. Sahoo, A. K. Singh, S. Saha, V. Jain, S. Mondal and A. Chadha. *A
+Systematic Survey of Prompt Engineering in Large Language Models: Techniques
+and Applications.* arXiv:2402.07927, 2025.
 
 ---
 
