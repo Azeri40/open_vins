@@ -44,6 +44,12 @@ struct POFeatureObservation {
 };
 
 struct PoseOnlyFeatureBuilderOptions {
+  // Minimum number of observations a track must have before it can be used
+  // in a pose-only update. Two are consumed by the base pair, so anything
+  // below three contributes no target residual. Exposed for the parameter
+  // study; the default reproduces the original hard-coded gate.
+  int min_observations = 3;
+
   double min_parallax = 1e-12;
   double min_baseline = 1e-12;
   double min_target_z = 1e-12;

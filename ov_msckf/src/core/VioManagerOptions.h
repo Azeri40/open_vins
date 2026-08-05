@@ -83,6 +83,11 @@ struct VioManagerOptions {
   /// False preserves the original OpenVINS update path.
   bool use_pose_only = false;
 
+  /// Minimum observations a track needs before the pose-only updater will
+  /// use it. Two are consumed by the base pair. Values below three are
+  /// clamped; the default reproduces the original hard-coded gate.
+  int po_min_observations = 3;
+
   /// If we should try to use zero velocity update
   bool try_zupt = false;
 
@@ -117,6 +122,7 @@ struct VioManagerOptions {
     if (parser != nullptr) {
       parser->parse_config("dt_slam_delay", dt_slam_delay);
       parser->parse_config("use_pose_only", use_pose_only, false);
+      parser->parse_config("po_min_observations", po_min_observations, false);
       parser->parse_config("try_zupt", try_zupt);
       parser->parse_config("zupt_max_velocity", zupt_max_velocity);
       parser->parse_config("zupt_noise_multiplier", zupt_noise_multiplier);

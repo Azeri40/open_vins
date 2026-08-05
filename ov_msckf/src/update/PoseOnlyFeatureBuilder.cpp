@@ -64,8 +64,12 @@ bool PoseOnlyFeatureBuilder::build(
         return false;
       };
 
-  if (input_observations.size() < 3) {
-    output.reason = "fewer than three observations";
+  // Two observations are consumed by the base pair, so a track with fewer
+  // than three contributes no target residual regardless of the setting.
+  const int min_observations = std::max(3, options.min_observations);
+
+  if ((int)input_observations.size() < min_observations) {
+    output.reason = "fewer observations than the configured minimum";
     return false;
   }
 

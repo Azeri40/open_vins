@@ -154,9 +154,13 @@ VioManager::VioManager(VioManagerOptions &params_) : thread_init_running(false),
 
   // Make the updater!
   updaterMSCKF = std::make_shared<UpdaterMSCKF>(params.msckf_options, params.featinit_options);
-  updaterPOMSCKF = std::make_shared<UpdaterPOMSCKF>(params.msckf_options);
+  PoseOnlyFeatureBuilderOptions po_builder_options;
+  po_builder_options.min_observations = params.po_min_observations;
+  updaterPOMSCKF = std::make_shared<UpdaterPOMSCKF>(params.msckf_options, po_builder_options);
   PRINT_INFO("[VIO]: MSCKF visual updater mode: %s\n",
              params.use_pose_only ? "POSE-ONLY" : "CONVENTIONAL");
+  PRINT_INFO("[VIO]: pose-only minimum observations: %d\n",
+             po_builder_options.min_observations);
   updaterSLAM = std::make_shared<UpdaterSLAM>(params.slam_options, params.aruco_options, params.featinit_options);
 
   // If we are using zero velocity updates, then create the updater
