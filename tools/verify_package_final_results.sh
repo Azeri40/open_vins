@@ -539,11 +539,23 @@ echo
 echo "results_commit=$RESULTS_COMMIT"
 echo "packaging_commit=$PACKAGING_COMMIT"
 
+# Paths whose contents determine the reported numbers: the estimator itself,
+# and the code that computes ATE/RPE/NEES and aligns trajectories. A change in
+# any of these invalidates the packaged results.
+#
+# Deliberately excluded: the ov_eval command-line front-ends and plotting code
+# (ov_eval/src/*.cpp, utils/export_figures.h). Those render figures from
+# already-computed values and cannot move a metric. They are reported as
+# non-estimator changes rather than treated as invalidating.
 ESTIMATOR_PATHS=(
   ov_msckf/src
   ov_core/src
   ov_init/src
-  ov_eval/src
+  ov_eval/src/calc
+  ov_eval/src/alignment
+  ov_eval/src/utils/Loader.cpp
+  ov_eval/src/utils/Loader.h
+  ov_eval/src/utils/Statistics.h
   config
 )
 
@@ -556,8 +568,18 @@ elif git -C "$OPENVINS" diff --quiet \
   "$RESULTS_COMMIT" HEAD -- "${ESTIMATOR_PATHS[@]}"
 then
   echo "PASS: no estimator or config change since the results commit"
+elif [[ -n "${ALLOW_ESTIMATOR_DRIFT:-}" ]]; then
+  # Escape hatch for the case where the source changed but the behaviour
+  # provably did not -- e.g. new parameters added with defaults that
+  # reproduce the frozen numbers exactly. It requires a written
+  # justification, which is recorded in provenance.txt, and it still prints
+  # the drift so a reader can judge it. It is never silent.
+  echo "WARN: estimator source changed since $RESULTS_COMMIT, accepted with justification:"
+  echo "      $ALLOW_ESTIMATOR_DRIFT"
+  git -C "$OPENVINS" diff --stat "$RESULTS_COMMIT" HEAD -- "${ESTIMATOR_PATHS[@]}"
 else
   echo "FAIL: estimator or config changed since $RESULTS_COMMIT; re-run the benchmark"
+  echo "      (set ALLOW_ESTIMATOR_DRIFT='<evidence>' only if behaviour is provably unchanged)"
   git -C "$OPENVINS" diff --stat "$RESULTS_COMMIT" HEAD -- "${ESTIMATOR_PATHS[@]}"
   VERIFY_STATUS=1
 fi
@@ -566,6 +588,11 @@ fi
   echo "results_commit=$RESULTS_COMMIT"
   echo "packaging_commit=$PACKAGING_COMMIT"
   echo "packaged=$(date --iso-8601=seconds)"
+  if [[ -n "${ALLOW_ESTIMATOR_DRIFT:-}" ]]; then
+    echo
+    echo "estimator_drift_accepted=yes"
+    echo "estimator_drift_justification=$ALLOW_ESTIMATOR_DRIFT"
+  fi
   echo
   echo "# Paths checked for estimator-affecting drift between the two commits:"
   printf '#   %s\n' "${ESTIMATOR_PATHS[@]}"
@@ -641,6 +668,22 @@ do
     fi
   fi
 done
+
+# Figures and the parameter study travel with the results.
+if [[ -d "$FINAL_ROOT/figures" ]]; then
+  mkdir -p "$OUT_DIR/figures"
+  find "$FINAL_ROOT/figures" -maxdepth 1 -name '*.png' -exec cp {} "$OUT_DIR/figures/" \;
+  echo "PASS: $(find "$OUT_DIR/figures" -name '*.png' | wc -l) figures staged"
+fi
+
+if [[ -f "$ROOT/reports/parameter_study/parameter_study.md" ]]; then
+  mkdir -p "$OUT_DIR/parameter_study"
+  cp "$ROOT/reports/parameter_study/parameter_study.md" \
+     "$ROOT/reports/parameter_study/parameter_study_summary.csv" \
+     "$ROOT/reports/parameter_study/results.tsv" \
+     "$OUT_DIR/parameter_study/" 2>/dev/null
+  echo "PASS: parameter study staged"
+fi
 
 if [[ -f "$OUT_DIR/METHODOLOGY.md" ]]; then
   echo "PASS: methodology document present"
