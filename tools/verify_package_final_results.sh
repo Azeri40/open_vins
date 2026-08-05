@@ -519,6 +519,66 @@ if [[ -f "$ROOT/reports/implementation_analysis/final_benchmark_build.log" ]]; t
     "$OUT_DIR/final_benchmark_build.log"
 fi
 
+# ---------------------------------------------------------------------------
+# Evaluation caveats: ground-truth coverage and repetition determinism.
+# Neither is visible in the accuracy tables, and both change how the numbers
+# should be read, so they ship with the results rather than alongside them.
+# ---------------------------------------------------------------------------
+
+echo
+echo "Computing ground-truth coverage and determinism..."
+
+if python3 "$OPENVINS/tools/summarize_benchmark_caveats.py" \
+  --root "$ROOT" \
+  --out "$OUT_DIR"
+then
+  echo "PASS: caveat tables generated"
+else
+  echo "FAIL: caveat table generation"
+  VERIFY_STATUS=1
+fi
+
+# ---------------------------------------------------------------------------
+# Harness capture. The scripts that produced these numbers travel with them,
+# so the archive is reproducible without the originating machine.
+# ---------------------------------------------------------------------------
+
+HARNESS_DIR="$OUT_DIR/harness"
+mkdir -p "$HARNESS_DIR"
+
+for script in \
+  "$OPENVINS/tools/run_final_benchmark_matrix.sh" \
+  "$OPENVINS/tools/verify_package_final_results.sh" \
+  "$OPENVINS/tools/audit_gpu_usage.sh" \
+  "$OPENVINS/tools/summarize_benchmark_caveats.py" \
+  "$ROOT/setup.sh"
+do
+  [[ -f "$script" ]] && cp "$script" "$HARNESS_DIR/"
+done
+
+( cd "$HARNESS_DIR" && sha256sum ./* ) > "$OUT_DIR/harness_checksums.txt"
+
+for document in \
+  "$FINAL_ROOT/gpu_usage_audit.txt" \
+  "$FINAL_ROOT/frozen_source_state.txt" \
+  "$FINAL_ROOT/system/README.md"
+do
+  if [[ -f "$document" ]]; then
+    if [[ "$document" == *"system/README.md" ]]; then
+      cp "$document" "$OUT_DIR/system_resource_provenance.md"
+    else
+      cp "$document" "$OUT_DIR/"
+    fi
+  fi
+done
+
+if [[ -f "$OUT_DIR/METHODOLOGY.md" ]]; then
+  echo "PASS: methodology document present"
+else
+  echo "FAIL: METHODOLOGY.md missing from $OUT_DIR"
+  VERIFY_STATUS=1
+fi
+
 rm -f "$BUNDLE"
 
 tar -czf \
