@@ -38,6 +38,7 @@
 // https://github.com/lava/matplotlib-cpp
 // sudo apt-get install python-matplotlib python-numpy python2.7-dev
 #include "plot/matplotlibcpp.h"
+#include "utils/export_figures.h"
 
 #endif
 
@@ -158,7 +159,7 @@ int main(int argc, char **argv) {
   matplotlibcpp::tight_layout();
 
   // Display to the user
-  matplotlibcpp::show(true);
+  ov_eval_export::show_or_save("timing_comparison", true);
 
 #endif
 

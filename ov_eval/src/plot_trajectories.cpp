@@ -178,6 +178,10 @@ int main(int argc, char **argv) {
   // Display to the user
   matplotlibcpp::xlabel("x-axis (m)");
   matplotlibcpp::ylabel("y-axis (m)");
+  // The per-curve labels are already set by plot_xy_positions, but the xy
+  // figure never rendered a legend, so a multi-trajectory plot could not be
+  // read. The height figure below already does this.
+  matplotlibcpp::legend();
   matplotlibcpp::tight_layout();
   ov_eval_export::show_or_save("trajectory_xy", false);
 

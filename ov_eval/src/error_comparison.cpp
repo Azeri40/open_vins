@@ -36,6 +36,7 @@
 // https://github.com/lava/matplotlib-cpp
 // sudo apt-get install python-matplotlib python-numpy python2.7-dev
 #include "plot/matplotlibcpp.h"
+#include "utils/export_figures.h"
 
 #endif
 
@@ -434,7 +435,7 @@ int main(int argc, char **argv) {
   matplotlibcpp::ylabel("translational error (m)");
   matplotlibcpp::xlabel("sub-segment lengths (m)");
   matplotlibcpp::tight_layout();
-  matplotlibcpp::show(true);
+  ov_eval_export::show_or_save("rpe_comparison", true);
 
 #endif
 
