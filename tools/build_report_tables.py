@@ -33,6 +33,11 @@ NEES_EXPECTED = 3.0
 
 ELAPSED_TIME = re.compile(r"\d+(?::\d+){1,2}(?:\.\d+)?\s*$")
 
+RPE_LINE = re.compile(
+    r"^seg\s+([0-9.]+)\s*-\s*median_ori\s*=\s*([-\d.eE+]+)\s*\|\s*"
+    r"median_pos\s*=\s*([-\d.eE+]+)"
+)
+
 METRIC_PAIR = re.compile(
     r"^(rmse|mean|min|max|std)_(ori|pos)\s*=\s*([-\d.eE+]+)\s*\|\s*"
     r"(?:rmse|mean|min|max|std)_(?:ori|pos)\s*=\s*([-\d.eE+]+)"
@@ -56,6 +61,15 @@ def parse_evaluation(path):
                 continue
             if stripped.startswith("Normalized Estimation Error Squared"):
                 section = "nees"
+                continue
+
+            if section == "rpe":
+                rpe = RPE_LINE.match(stripped)
+                if rpe:
+                    segment, ori_value, pos_value = rpe.groups()
+                    key = "rpe_%d" % int(float(segment))
+                    result[key + "_ori"] = float(ori_value)
+                    result[key + "_pos"] = float(pos_value)
                 continue
 
             if section not in ("ate", "nees"):
@@ -261,11 +275,14 @@ def main():
     summary = {}
     for key, group in grouped.items():
         entry = {"repetitions": len(group)}
-        for field in (
+        rpe_fields = [
+            key for key in group[0] if key.startswith("rpe_")
+        ]
+        for field in rpe_fields + [
             "ate_rmse_ori", "ate_rmse_pos", "nees_mean_ori", "nees_mean_pos",
             "frame_ms_mean", "frame_ms_p90", "capacity_fps",
             "cpu_percent", "peak_rss_mb", "wall_seconds",
-        ):
+        ]:
             mean, deviation = aggregate([row.get(field) for row in group])
             entry[field] = mean
             entry[field + "_std"] = deviation
@@ -408,6 +425,54 @@ def main():
                     else "PO more conservative",
                 )
             )
+
+        # Relative pose error is the paper's headline metric, so report it
+        # explicitly rather than leaving it inside the per-run evaluations.
+        handle.write("## Relative pose error by segment length\n\n")
+        handle.write(
+            "PO-KF reports relative-error reductions at 100 m segments. "
+            "ov_eval scores 8-48 m here, so the figures below are not "
+            "directly comparable to the paper's headline number, but the "
+            "trend with segment length is informative.\n\n"
+        )
+        segments = sorted(
+            {
+                int(key.split("_")[1])
+                for key in rows[0]
+                if key.startswith("rpe_") and key.endswith("_ori")
+            }
+        )
+        for dataset in datasets:
+            base = summary.get((dataset, "baseline"))
+            proposed = summary.get((dataset, "pose_only"))
+            if not base or not proposed:
+                continue
+            handle.write("### %s\n\n" % dataset)
+            handle.write(
+                "| Segment | Orientation base | Orientation PO | Change "
+                "| Position base | Position PO | Change |\n"
+            )
+            handle.write("|---|---:|---:|---:|---:|---:|---:|\n")
+            for segment in segments:
+                ori_key = "rpe_%d_ori" % segment
+                pos_key = "rpe_%d_pos" % segment
+                if base.get(ori_key) is None or proposed.get(ori_key) is None:
+                    continue
+                handle.write(
+                    "| %d m | %.3f | %.3f | %s | %.3f | %.3f | %s |\n"
+                    % (
+                        segment,
+                        base[ori_key], proposed[ori_key],
+                        format_improvement(
+                            percentage_change(base[ori_key], proposed[ori_key])
+                        ),
+                        base[pos_key], proposed[pos_key],
+                        format_improvement(
+                            percentage_change(base[pos_key], proposed[pos_key])
+                        ),
+                    )
+                )
+            handle.write("\n")
 
         handle.write("## Filter consistency (NEES)\n\n")
         handle.write(
