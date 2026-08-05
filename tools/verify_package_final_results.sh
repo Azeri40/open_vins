@@ -520,6 +520,62 @@ if [[ -f "$ROOT/reports/implementation_analysis/final_benchmark_build.log" ]]; t
 fi
 
 # ---------------------------------------------------------------------------
+# Provenance. The commit that produced the runs and the commit that packages
+# them need not be the same, and conflating them would let estimator changes
+# be published against stale results. Record both, and fail if anything that
+# affects estimator behaviour changed between them.
+# ---------------------------------------------------------------------------
+
+PACKAGING_COMMIT="$(git -C "$OPENVINS" rev-parse HEAD 2>/dev/null || echo unknown)"
+RESULTS_COMMIT="unknown"
+
+if [[ -f "$FINAL_ROOT/frozen_source_state.txt" ]]; then
+  RESULTS_COMMIT="$(
+    sed -n 's/^git_commit=//p' "$FINAL_ROOT/frozen_source_state.txt" | head -1
+  )"
+fi
+
+echo
+echo "results_commit=$RESULTS_COMMIT"
+echo "packaging_commit=$PACKAGING_COMMIT"
+
+ESTIMATOR_PATHS=(
+  ov_msckf/src
+  ov_core/src
+  ov_init/src
+  ov_eval/src
+  config
+)
+
+if [[ "$RESULTS_COMMIT" == "unknown" ]]; then
+  echo "FAIL: no frozen results commit recorded"
+  VERIFY_STATUS=1
+elif [[ "$RESULTS_COMMIT" == "$PACKAGING_COMMIT" ]]; then
+  echo "PASS: results packaged from their own commit"
+elif git -C "$OPENVINS" diff --quiet \
+  "$RESULTS_COMMIT" HEAD -- "${ESTIMATOR_PATHS[@]}"
+then
+  echo "PASS: no estimator or config change since the results commit"
+else
+  echo "FAIL: estimator or config changed since $RESULTS_COMMIT; re-run the benchmark"
+  git -C "$OPENVINS" diff --stat "$RESULTS_COMMIT" HEAD -- "${ESTIMATOR_PATHS[@]}"
+  VERIFY_STATUS=1
+fi
+
+{
+  echo "results_commit=$RESULTS_COMMIT"
+  echo "packaging_commit=$PACKAGING_COMMIT"
+  echo "packaged=$(date --iso-8601=seconds)"
+  echo
+  echo "# Paths checked for estimator-affecting drift between the two commits:"
+  printf '#   %s\n' "${ESTIMATOR_PATHS[@]}"
+  echo
+  echo "# Non-estimator changes since the results commit:"
+  git -C "$OPENVINS" diff --stat "$RESULTS_COMMIT" HEAD 2>/dev/null |
+    sed 's/^/#   /' || true
+} > "$OUT_DIR/provenance.txt"
+
+# ---------------------------------------------------------------------------
 # Evaluation caveats: ground-truth coverage and repetition determinism.
 # Neither is visible in the accuracy tables, and both change how the numbers
 # should be read, so they ship with the results rather than alongside them.
