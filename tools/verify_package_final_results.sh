@@ -594,6 +594,19 @@ else
   VERIFY_STATUS=1
 fi
 
+echo
+echo "Building report tables (accuracy, consistency, runtime)..."
+
+if python3 "$OPENVINS/tools/build_report_tables.py" \
+  --root "$ROOT" \
+  --out "$OUT_DIR"
+then
+  echo "PASS: report tables generated"
+else
+  echo "FAIL: report table generation"
+  VERIFY_STATUS=1
+fi
+
 # ---------------------------------------------------------------------------
 # Harness capture. The scripts that produced these numbers travel with them,
 # so the archive is reproducible without the originating machine.
@@ -607,6 +620,7 @@ for script in \
   "$OPENVINS/tools/verify_package_final_results.sh" \
   "$OPENVINS/tools/audit_gpu_usage.sh" \
   "$OPENVINS/tools/summarize_benchmark_caveats.py" \
+  "$OPENVINS/tools/build_report_tables.py" \
   "$ROOT/setup.sh"
 do
   [[ -f "$script" ]] && cp "$script" "$HARNESS_DIR/"
