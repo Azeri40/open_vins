@@ -49,6 +49,14 @@ declare -A SWEEP_VALUES=(
   [po_min_observations]="3 4 6"
 )
 
+# The best single-parameter settings, applied together. The brief asks for
+# "the best parameter configuration together with quantitative results", and
+# single-parameter sweeps do not establish that the settings compose -- so the
+# combination has to be measured as its own configuration.
+COMBINED_NUM_PTS="${COMBINED_NUM_PTS:-300}"
+COMBINED_MAX_CLONES="${COMBINED_MAX_CLONES:-11}"
+COMBINED_MIN_OBS="${COMBINED_MIN_OBS:-6}"
+
 # po_min_observations exists only in the pose-only path.
 declare -A SWEEP_METHODS=(
   [num_pts]="baseline pose_only"
@@ -101,6 +109,15 @@ run_point() {
     num_pts) num_pts="$value" ;;
     max_clones) max_clones="$value" ;;
     po_min_observations) min_obs="$value" ;;
+    combined)
+      # All three at once. po_min_observations is ignored by the baseline
+      # arm, which has no such gate, so the baseline gets the tracking and
+      # window settings only -- the comparison stays matched on everything
+      # both arms actually share.
+      num_pts="$COMBINED_NUM_PTS"
+      max_clones="$COMBINED_MAX_CLONES"
+      [[ "$method" == "pose_only" ]] && min_obs="$COMBINED_MIN_OBS"
+      ;;
   esac
 
   log "RUN $parameter=$value $method $sequence"
@@ -200,6 +217,16 @@ for parameter in num_pts max_clones po_min_observations; do
     done
   done
 done
+
+# Measure the recommended configuration as a configuration.
+if [[ "${COMBINED:-1}" == "1" ]]; then
+  log "COMBINED configuration: num_pts=$COMBINED_NUM_PTS max_clones=$COMBINED_MAX_CLONES po_min_observations=$COMBINED_MIN_OBS"
+  for method in baseline pose_only; do
+    for sequence in "${SEQUENCE_LIST[@]}"; do
+      run_point combined "best" "$method" "$sequence" || status=1
+    done
+  done
+fi
 
 echo
 echo "============================================================"

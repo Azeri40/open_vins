@@ -236,6 +236,28 @@ exists to avoid needing.
 
 ---
 
+## The "best" configuration diverges
+
+Combining the individually-best settings — `num_pts=300`, `max_clones=11`,
+`po_min_observations=6` — and measuring it:
+
+| Configuration on V1_02_medium (PO) | Orientation | Position |
+|---|---|---|
+| `num_pts=300` alone | 1.948° | 0.050 m |
+| `po_min_observations=6` alone | 1.967° | 0.053 m |
+| **all three together** | **123.2°** | **4895.6 m** |
+
+Every setting is healthy alone. The **combination** diverges — deterministic,
+reproduces exactly, all 1600 frames processed, no crash.
+
+**This is why the brief asks for the configuration to be measured, not
+inferred.** Single-parameter sweeps cannot establish that settings compose.
+
+**Recommended (safe):** `num_pts=300`, `max_clones=11`,
+`po_min_observations=3` → 1.2407° / 0.0683 m, no divergence.
+
+---
+
 ## Limitations — stated up front
 
 **1. The paper's base-frame selection was not implemented.** PO-KF's second

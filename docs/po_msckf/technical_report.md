@@ -480,7 +480,7 @@ A marginal effect: 6 observations gives 0.2% better orientation, 2.2% better
 position, and slightly faster runtime. The parameter is not a significant
 tuning lever in this range.
 
-## 7.4 Recommended configuration
+## 7.4 The combined configuration diverges
 
 | Parameter | Default | Best orientation | Best position | Fastest |
 |---|---|---|---|---|
@@ -488,10 +488,58 @@ tuning lever in this range.
 | `max_clones` | 11 | 11 | 11 | 8 |
 | `po_min_observations` | 3 | 6 | 6 | 6 |
 
-These are single-parameter sweeps around the frozen configuration, not a
-joint optimisation. The individually best settings are not guaranteed to
-compose, and a combined configuration should be measured before being
-claimed.
+These are single-parameter sweeps, so the individually best settings are not
+guaranteed to compose. That combination — `num_pts=300`, `max_clones=11`,
+`po_min_observations=6` — was therefore measured as its own configuration:
+
+| Method | Orientation RMSE | Position RMSE | Runtime | Diverged |
+|---|---:|---:|---:|---|
+| OpenVINS | 1.2793 | 0.0843 | 10.381 | none |
+| PO-OpenVINS | 0.8860 | 0.0775 | 10.485 | **V1_02_medium** |
+
+**Pose-only diverges on V1_02_medium under the combined configuration**,
+reaching 123.2° and 4895.6 m. The run is not a crash: all 1600 frames were
+processed and the process exited normally. It reproduces exactly on a repeat
+run, so it is deterministic rather than a transient.
+
+It is an *interaction*, not a bad individual value. On that same sequence
+each setting is healthy on its own:
+
+| Configuration on V1_02_medium (pose-only) | Orientation | Position |
+|---|---:|---:|
+| `num_pts=300` alone | 1.948 | 0.050 |
+| `max_clones=11` (default) | 1.971 | 0.053 |
+| `po_min_observations=6` alone | 1.967 | 0.053 |
+| **all three together** | **123.205** | **4895.560** |
+
+A plausible mechanism: raising `num_pts` to 300 admits more marginal-quality
+tracks, and raising the minimum track length to 6 biases base-pair selection
+toward older, longer tracks. Under the maximum-parallax heuristic (§8.2) that
+combination can select a poorly conditioned base pair whose residual is large
+but not large enough to be rejected by the chi-squared gate. This is a
+hypothesis consistent with the data, not a diagnosis; isolating it would
+require the routing diagnostics disabled in the final benchmark (§9.6).
+
+This is the practical argument for the paper's information-matrix base-frame
+selection: a determinant-based criterion explicitly scores conditioning,
+where maximum parallax does not.
+
+## 7.5 Recommended configuration
+
+| Parameter | Value | Rationale |
+|---|---|---|
+| `num_pts` | **300** | best accuracy of the swept values |
+| `max_clones` | **11** | best on both metrics; also the default |
+| `po_min_observations` | **3** | the default; 6 is marginally better alone but diverges combined with `num_pts=300` |
+
+Measured over the three EuRoC sequences, pose-only: **1.2407°** orientation
+RMSE, **0.0683 m** position RMSE, **10.024 ms** per frame, **no divergence on
+any sequence**. Against the frozen default this is 5.2% better in
+orientation and 10.5% better in position, at 23.5% more runtime — still
+roughly 100 FPS capacity against a 20 Hz camera.
+
+For compute-constrained deployment, `num_pts=100` retains a margin over the
+baseline at roughly half the frame time (5.8 ms).
 
 ---
 
